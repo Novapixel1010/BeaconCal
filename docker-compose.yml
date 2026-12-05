@@ -1,0 +1,14 @@
+services:
+  beaconcal:
+    build: .
+    image: beaconcal:latest
+    container_name: beaconcal
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+    env_file: .env
+    volumes:
+      - beaconcal-data:/var/opt/beaconcal
+
+volumes:
+  beaconcal-data:

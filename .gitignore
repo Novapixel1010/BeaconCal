@@ -1,0 +1,6 @@
+/data/
+/beaconcal
+/build/
+.env
+server/router/frontend/dist/*
+!server/router/frontend/dist/.gitkeep
