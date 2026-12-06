@@ -27,7 +27,8 @@ Open <http://localhost:8081>, click **Settings** (bottom-right), sign in, then:
 1. **CalDAV Settings**: enter the server URL, username and password, save, and click **Test connection & sync**.
 2. **Frontend Calendars**: switch on **Show on Frontend** for the calendars that should be public.
    New calendars start hidden, so nothing becomes public until you opt in.
-3. **API Keys**: create a key, choose which calendars it may read, and copy the key. It is shown only once.
+3. **Visitor Access** (optional): require an 8–12 character password to view the calendar, e.g. for a chess club or family schedule.
+4. **API Keys**: create a key, choose which calendars it may read, and copy the key. It is shown only once.
 
 ## Configuration
 
@@ -89,10 +90,28 @@ cancellations.
 calendars that are **enabled and shown on the frontend**. Asking for any other
 `calendar_id` returns `404`.
 
+### Visitor password
+
+When an admin turns on **Require Visitor Password**, `/api/calendars` and
+`/api/events` return `401` (`code: visitor_password_required`) unless the
+request has a visitor session or a signed-in admin session. The web app then
+shows a **Visitor Access** prompt. It is off by default.
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /api/view-access/status` | `{"password_required", "authenticated", "via"}`, where `via` is `open`, `visitor`, `admin` or `""` (locked). |
+| `POST /api/view-access/login` | `{"password"}`. Sets an HttpOnly visitor cookie. A wrong password gets `401 Incorrect visitor password.`, and after five wrong tries from the same IP within 15 minutes, `429`. |
+| `POST /api/view-access/logout` | Clears the visitor cookie ("Lock calendar"). |
+
+- The password must be 8–12 characters, counted as Unicode characters. It is stored only as a bcrypt hash.
+- Visitor sessions are signed tokens tied to a password version. The version goes up whenever the password is changed or removed, or protection is turned off, which ends every existing visitor session.
+- The visitor password is independent of admin sign-in and has no effect on `/api/v1`: API keys keep working, and a visitor session grants no API access.
+
 ### Admin API (`/api/admin`)
 
 `POST /api/admin/login` (`{"username","password"}`) sets an HttpOnly,
-`SameSite=Strict` session cookie. Every other `/api/admin/*` request without a
+`SameSite=Strict` session cookie scoped to `/api`. That scope also lets a
+signed-in admin preview a password-protected calendar. Every other `/api/admin/*` request without a
 valid session gets `401`.
 
 | Endpoint | Description |
@@ -102,6 +121,7 @@ valid session gets `401`.
 | `POST /api/admin/caldav/test-sync` | Discover calendars and sync now. Returns a result with an actionable message (auth failure, timeout, DNS, TLS, no calendars…). |
 | `GET /api/admin/calendars`, `PATCH /api/admin/calendars` (bulk) and `PATCH /api/admin/calendars/{id}` | List calendars, or set `is_visible_on_frontend` and `enabled`. |
 | `GET` / `POST /api/admin/api-keys` | List keys with their granted calendars, or create a key (`{"name","calendar_ids"}`). The plaintext `key` appears **only** in the creation response. |
+| `GET` / `PUT /api/admin/view-access` | Read the visitor password settings (`enabled`, `password_set`, `password_length`; never the password or hash), or update them with `{"enabled", "password"?, "clear_password"?}`. Leave `password` out to keep the current one. You can't turn protection on until a password has been set. |
 | `GET` / `PATCH` / `DELETE /api/admin/api-keys/{id}` | Inspect a key's calendars, change its name or `calendar_ids` (the key stays the same), or revoke it. |
 
 ## Security notes

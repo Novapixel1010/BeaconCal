@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+	"time"
 )
 
 func testKey(b byte) []byte { return bytes.Repeat([]byte{b}, KeySize) }
@@ -112,5 +113,28 @@ func TestPassword(t *testing.T) {
 	}
 	if CheckPassword(h, "wrong") || CheckPassword("", "anything") {
 		t.Error("wrong password accepted")
+	}
+}
+
+func TestVisitorToken(t *testing.T) {
+	kr, _ := NewKeyring(testKey(5))
+	now := time.Unix(1_800_000_000, 0)
+	tok := kr.SignVisitorToken(3, now.Add(time.Hour))
+	if !kr.VerifyVisitorToken(tok, 3, now) {
+		t.Fatal("valid token rejected")
+	}
+	if kr.VerifyVisitorToken(tok, 4, now) {
+		t.Error("token for an old password version accepted")
+	}
+	if kr.VerifyVisitorToken(tok, 3, now.Add(2*time.Hour)) {
+		t.Error("expired token accepted")
+	}
+	other, _ := NewKeyring(testKey(6))
+	if other.VerifyVisitorToken(tok, 3, now) {
+		t.Error("token from another key accepted")
+	}
+	forged := strings.Replace(tok, "v3.", "v4.", 1)
+	if kr.VerifyVisitorToken(forged, 4, now) || kr.VerifyVisitorToken("", 3, now) || kr.VerifyVisitorToken("garbage", 3, now) {
+		t.Error("forged token accepted")
 	}
 }

@@ -121,3 +121,27 @@ export interface CreateApiKeyResponse {
   /** Plaintext key, returned only once. */
   key: string;
 }
+
+/** Public view gate status from GET /api/view-access/status. */
+export interface ViewAccessStatus {
+  password_required: boolean;
+  /** Whether this browser may view the calendar right now. */
+  authenticated: boolean;
+  /** How access is granted: open, visitor session, admin preview, or "" when locked. */
+  via: "open" | "visitor" | "admin" | "";
+}
+
+/** Visitor password settings as seen by admins (never includes the password or hash). */
+export interface AdminViewAccess {
+  enabled: boolean;
+  password_set: boolean;
+  password_length: number;
+  updated_at: string;
+}
+
+export interface ViewAccessUpdate {
+  enabled: boolean;
+  /** Omit to keep the current password. */
+  password?: string;
+  clear_password?: boolean;
+}

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import { errorMessage, publicApi } from "../api/client";
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { errorMessage, isVisitorLocked, publicApi } from "../api/client";
 import { addDays, addMonths, compareEvents, dateKey, formatEventSpan, formatTime, monthGrid, occursOn, startOfMonth } from "../lib/dates";
 import type { CalendarEvent, CalendarSummary } from "../types";
 import { Modal } from "./Modal";
@@ -14,10 +14,14 @@ const FALLBACK_COLOR = "#64748b";
 interface Props {
   /** Changing this value re-fetches calendars and events. */
   refreshKey: number;
+  /** Called when the server says the calendar is locked behind the visitor password. */
+  onLocked?: () => void;
+  /** Extra controls shown at the end of the toolbar (e.g. a visitor Lock button). */
+  toolbarActions?: ReactNode;
 }
 
 /** Read-only month view of the frontend-visible calendars. */
-export function CalendarView({ refreshKey }: Props) {
+export function CalendarView({ refreshKey, onLocked, toolbarActions }: Props) {
   const [month, setMonth] = useState(() => startOfMonth(new Date()));
   const [calendars, setCalendars] = useState<CalendarSummary[]>([]);
   const [events, setEvents] = useState<CalendarEvent[]>([]);
@@ -41,11 +45,16 @@ export function CalendarView({ refreshKey }: Props) {
         setEvents(evs.events);
         setError(null);
       })
-      .catch((err) => !cancelled && setError(errorMessage(err)))
+      .catch((err) => {
+        if (cancelled) return;
+        if (isVisitorLocked(err) && onLocked) onLocked();
+        else setError(errorMessage(err));
+      })
       .finally(() => !cancelled && setLoading(false));
     return () => {
       cancelled = true;
     };
+    // onLocked is a stable callback from App.
   }, [days, refreshKey]);
 
   const colorOf = useMemo(() => {
@@ -120,6 +129,7 @@ export function CalendarView({ refreshKey }: Props) {
             ))}
           </ul>
         )}
+        {toolbarActions && <div className="toolbar-actions">{toolbarActions}</div>}
       </header>
 
       {error && (

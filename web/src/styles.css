@@ -841,3 +841,88 @@ code {
     display: none;
   }
 }
+
+/* ---- Visitor access ---- */
+
+.visitor-gate {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem 1rem 4.5rem;
+}
+
+.visitor-card {
+  width: min(24rem, 100%);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  padding: 1.75rem;
+}
+
+.visitor-card h1 {
+  margin: 0.25rem 0 0;
+  font-size: 1.3rem;
+}
+
+.visitor-card p {
+  margin: 0;
+}
+
+.visitor-card button[type="submit"] {
+  padding: 0.55rem 0.8rem;
+}
+
+.password-input {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.password-input input {
+  flex: 1;
+  min-width: 0;
+}
+
+.password-toggle {
+  font-size: 0.85rem;
+  font-weight: 400;
+}
+
+.counter-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.counter {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.counter-error {
+  color: var(--danger);
+}
+
+.form .toggle-row {
+  flex-direction: row;
+  gap: 0.6rem;
+}
+
+.badge-protected {
+  color: var(--primary);
+}
+
+.badge-open {
+  color: var(--success);
+}
+
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.page-message {
+  margin: 1rem;
+}
