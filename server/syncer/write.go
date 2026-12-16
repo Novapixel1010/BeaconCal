@@ -103,7 +103,7 @@ func upstream(err error) error {
 // store writes the local rows for an object that was just saved on the server.
 func (s *Syncer) storeObject(ctx context.Context, cal *store.Calendar, uid string, obj caldav.Object) error {
 	ws, we := s.Window()
-	return s.store.ReplaceUIDEvents(ctx, cal.ID, uid, s.expand(cal, []caldav.Object{obj}, ws, we))
+	return s.store.ReplaceUIDEvents(ctx, cal.ID, uid, s.expand(ctx, cal, []caldav.Object{obj}, ws, we))
 }
 
 // verify reads an object back after a write so that a success reported by

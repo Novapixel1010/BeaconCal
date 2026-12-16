@@ -36,7 +36,8 @@ type eventInput struct {
 	// exclusive) for all-day events.
 	Start *string `json:"start"`
 	End   *string `json:"end"`
-	// Timezone is the IANA zone timed events are stored in; empty means UTC.
+	// Timezone is the IANA zone timed events are stored in. Omitted or empty
+	// means the calendar time zone set in the admin panel; "UTC" means UTC.
 	Timezone *string `json:"timezone"`
 }
 
@@ -47,8 +48,8 @@ func (e inputError) Error() string { return e.msg }
 func badInput(format string, a ...any) error { return inputError{fmt.Sprintf(format, a...)} }
 
 // resolve validates in, merged over cur when cur is non-nil (PATCH), and
-// returns the full change.
-func resolve(in *eventInput, cur *store.Event) (syncer.EventChange, error) {
+// returns the full change. defLoc is the calendar time zone.
+func resolve(in *eventInput, cur *store.Event, defLoc *time.Location) (syncer.EventChange, error) {
 	var c syncer.EventChange
 	str := func(p *string, def string) string {
 		if p != nil {
@@ -132,19 +133,28 @@ func resolve(in *eventInput, cur *store.Event) (syncer.EventChange, error) {
 		return c, nil
 	}
 
-	tzName := curTZ
-	if switchedKind {
-		tzName = ""
+	// "" means the calendar time zone: for new events, for events switched
+	// from all-day to timed, and when the request sends an empty timezone.
+	tzName := ""
+	if cur != nil && !switchedKind {
+		tzName = curTZ
 	}
 	if in.Timezone != nil {
 		tzName = strings.TrimSpace(*in.Timezone)
 	}
-	if tzName != "" && tzName != "UTC" && tzName != "Local" {
+	switch tzName {
+	case "", "Local":
+		c.TZ = defLoc
+	case "UTC":
+	default:
 		loc, err := time.LoadLocation(tzName)
 		if err != nil || strings.HasPrefix(tzName, "/") {
 			return c, badInput("timezone %q is not a valid IANA time zone", tzName)
 		}
 		c.TZ = loc
+	}
+	if c.TZ != nil && c.TZ.String() == "UTC" {
+		c.TZ = nil
 	}
 	parseTS := func(name string, p *string, def time.Time) (time.Time, error) {
 		if p == nil {
@@ -303,7 +313,7 @@ func (s *Service) handleV1CreateEvent(w http.ResponseWriter, r *http.Request) {
 		forbiddenCalendar(w)
 		return
 	}
-	change, err := resolve(&in, nil)
+	change, err := resolve(&in, nil, s.Syncer.Location(r.Context()))
 	if err != nil {
 		s.writeFailure(w, r, err)
 		return
@@ -344,7 +354,7 @@ func (s *Service) handleV1UpdateEvent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_argument", "calendar_id is required (use PATCH to change only some fields)")
 		return
 	}
-	change, err := resolve(&in, base)
+	change, err := resolve(&in, base, s.Syncer.Location(r.Context()))
 	if err != nil {
 		s.writeFailure(w, r, err)
 		return

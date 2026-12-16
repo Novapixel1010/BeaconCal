@@ -54,6 +54,8 @@ func (s *Service) Register(mux *http.ServeMux) {
 	admin.HandleFunc("GET /api/admin/api-keys/{id}", s.handleGetAPIKey)
 	admin.HandleFunc("PATCH /api/admin/api-keys/{id}", s.handlePatchAPIKey)
 	admin.HandleFunc("DELETE /api/admin/api-keys/{id}", s.handleRevokeAPIKey)
+	admin.HandleFunc("GET /api/admin/timezone", s.handleGetTimezone)
+	admin.HandleFunc("PUT /api/admin/timezone", s.handlePutTimezone)
 	admin.HandleFunc("GET /api/admin/view-access", s.handleGetViewAccess)
 	admin.HandleFunc("PUT /api/admin/view-access", s.handlePutViewAccess)
 	admin.HandleFunc("/api/admin/", func(w http.ResponseWriter, r *http.Request) {

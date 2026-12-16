@@ -140,7 +140,7 @@ func (s *Service) handlePublicCalendars(w http.ResponseWriter, r *http.Request) 
 		s.internalError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"calendars": toPublicCalendars(cals)})
+	writeJSON(w, http.StatusOK, map[string]any{"calendars": toPublicCalendars(cals), "timezone": s.Syncer.Location(r.Context()).String()})
 }
 
 func (s *Service) handlePublicEvents(w http.ResponseWriter, r *http.Request) {
@@ -261,7 +261,7 @@ func (s *Service) handleV1Calendars(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"calendars": toPublicCalendars(cals)})
+	writeJSON(w, http.StatusOK, map[string]any{"calendars": toPublicCalendars(cals), "timezone": s.Syncer.Location(r.Context()).String()})
 }
 
 func (s *Service) handleV1Events(w http.ResponseWriter, r *http.Request) {
