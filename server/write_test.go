@@ -486,3 +486,58 @@ func TestEventWritesRaceWithSync(t *testing.T) {
 		t.Errorf("work has %d objects, want 6", n)
 	}
 }
+
+// A write the CalDAV server does not really store must fail loudly instead
+// of appearing in BeaconCal only.
+func TestEventWritesAreConfirmedOnServer(t *testing.T) {
+	e, ids := setupWrite(t)
+	key := e.newKey("write", ids["Work"])
+	start := time.Now().UTC().Add(72 * time.Hour)
+	body := map[string]any{"calendar_id": ids["Work"], "title": "Must land",
+		"start": start.Format(time.RFC3339), "end": start.Add(time.Hour).Format(time.RFC3339)}
+	countLocal := func() int {
+		n := 0
+		for _, ev := range e.v1Events(key) {
+			if ev.Title == "Must land" {
+				n++
+			}
+		}
+		return n
+	}
+
+	// A redirect (Go would otherwise turn the PUT into a GET and succeed).
+	e.dav.SetRedirectWrites(e.dav.URL + "/")
+	r := e.do(nil, "POST", "/api/v1/events", body, key...)
+	expect(t, r, 502)
+	if !strings.Contains(string(r.body), "redirected") {
+		t.Errorf("body = %s", r.body)
+	}
+	e.dav.SetRedirectWrites("")
+
+	// Success reported, nothing stored.
+	e.dav.SetDropWrites(true)
+	r = e.do(nil, "POST", "/api/v1/events", body, key...)
+	expect(t, r, 502)
+	if !strings.Contains(string(r.body), "not saved") {
+		t.Errorf("body = %s", r.body)
+	}
+	if n := countLocal(); n != 0 {
+		t.Fatalf("%d phantom local events", n)
+	}
+	e.dav.SetDropWrites(false)
+
+	// Normal write: on the server and local.
+	expect(t, e.do(nil, "POST", "/api/v1/events", body, key...), 201)
+	if n := countLocal(); n != 1 {
+		t.Fatalf("local events = %d", n)
+	}
+	found := false
+	for _, o := range e.dav.Objects("work") {
+		if s, _ := o.Data.Events()[0].Props.Text(ical.PropSummary); s == "Must land" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("event not on CalDAV server")
+	}
+}

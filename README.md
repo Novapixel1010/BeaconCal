@@ -1,10 +1,19 @@
 # BeaconCal
 
-A view-only calendar with an API. BeaconCal syncs calendars from a CalDAV
-server, publishes the ones you choose on a read-only web calendar, and serves
-any calendar, including ones hidden from the web view, to integrations through
-scoped API keys. Keys are read-only by default. An admin can grant a key write
-access, which lets it create, update and delete events, written back to CalDAV.
+BeaconCal is a bridge between your CalDAV calendar and everything else. It
+connects to the CalDAV server you already use (Nextcloud, Radicale, Baïkal,
+Fastmail…) and gives your services a simple, modern JSON API in place of
+CalDAV and iCalendar: dashboards, bots, booking forms, home automation and
+scripts. It can also publish chosen calendars as a web view, which you can
+protect with a visitor password.
+
+- **Read-only by default.** Each integration gets its own API key, limited to
+  the calendars you pick.
+- **Read & write when you choose.** An admin can give a key write access. It
+  can then create, update and delete events on its calendars. BeaconCal writes
+  those changes straight to your CalDAV server, so they appear in every
+  connected calendar app (Thunderbird, eM Client, Apple Calendar, DAVx⁵…) the
+  next time that app syncs.
 
 - **Go** backend (standard library HTTP router, SQLite via `modernc.org/sqlite`, no cgo)
 - **React 19 + TypeScript + Vite 8** frontend, embedded in the Go binary
@@ -29,7 +38,8 @@ Open <http://localhost:8081>, click **Settings** (bottom-right), sign in, then:
 2. **Frontend Calendars**: switch on **Show on Frontend** for the calendars that should be public.
    New calendars start hidden, so nothing becomes public until you opt in.
 3. **Visitor Access** (optional): require an 8–12 character password to view the calendar, e.g. for a chess club or family schedule.
-4. **API Keys**: create a key, choose which calendars it may read, and copy the key. It is shown only once.
+4. **API Keys**: create a key, choose **Read Only** (the default) or **Read & Write**, choose its calendars, and copy the key. It is shown only once.
+   Write access needs no other setup. Changes go straight to the CalDAV server with the account configured in step 1, so that account must be allowed to write to those calendars.
 
 ## Configuration
 
@@ -148,13 +158,27 @@ The CalDAV server stays the source of truth:
    attendees, categories…) are kept, and `SEQUENCE` is increased.
 3. It writes with `If-Match: <etag>`, or with `If-None-Match: *` when creating.
    A `412` from the server becomes `409 conflict`.
-4. Only once the server has accepted the change does BeaconCal update its
-   local copy, from the exact object it wrote. If the server refuses, nothing
+4. It reads the event back from the server to confirm it was really stored.
+   Only then does BeaconCal update its local copy, from the server's version. If the server refuses, nothing
    changes locally. Moving an event between calendars creates the new object,
    then deletes the old one, and rolls back the create if the delete fails.
 
 Event `id`s stay the same across syncs and when an event moves between
 calendars.
+
+Other calendar apps (eM Client, Thunderbird, phones…) pick up the change the
+next time they sync with the CalDAV server. Most sync every few minutes, and
+you can usually force a sync by hand.
+
+**Troubleshooting writes.** Every write is logged, e.g.
+`event created on CalDAV server calendar=Work path=/…/abc.ics`, so you can see
+where it went. BeaconCal returns `502` when:
+
+- the server redirects the write (the error names the target address). Set
+  that address as the server URL, because BeaconCal does not follow redirects
+  for writes.
+- the server reports success but the event cannot be read back (often a proxy
+  in front of the CalDAV server, or an account with read-only access).
 
 Event fields: `id`, `calendar_id`, `uid`, `title`, `description`, `location`,
 `start`, `end` (RFC 3339 UTC, end exclusive), `all_day`, `start_date` and

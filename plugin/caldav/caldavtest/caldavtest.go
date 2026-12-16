@@ -26,7 +26,11 @@ type Server struct {
 	Delay time.Duration
 	// readOnly makes every PUT and DELETE fail with 403.
 	readOnly bool
-	etagSeq  int
+	// redirectWrites, if set, answers every PUT/DELETE with a 301 to it.
+	redirectWrites string
+	// dropWrites answers PUTs with 201 without storing anything.
+	dropWrites bool
+	etagSeq    int
 }
 
 // New starts a server with the given credentials.
@@ -57,6 +61,22 @@ func New(username, password string) *Server {
 		h.ServeHTTP(w, r)
 	}))
 	return s
+}
+
+// SetRedirectWrites makes the server answer writes with a 301 to location
+// ("" turns it off), like a misconfigured reverse proxy.
+func (s *Server) SetRedirectWrites(location string) {
+	s.mu.Lock()
+	s.redirectWrites = location
+	s.mu.Unlock()
+}
+
+// SetDropWrites makes the server report success for PUTs without storing
+// the object.
+func (s *Server) SetDropWrites(drop bool) {
+	s.mu.Lock()
+	s.dropWrites = drop
+	s.mu.Unlock()
 }
 
 // SetReadOnly makes the server refuse writes (as a read-only share would).
@@ -104,8 +124,16 @@ func (s *Server) serveObject(w http.ResponseWriter, r *http.Request) {
 		_ = ical.NewEncoder(w).Encode(cur.Data)
 		return
 	}
+	if s.redirectWrites != "" {
+		http.Redirect(w, r, s.redirectWrites, http.StatusMovedPermanently)
+		return
+	}
 	if s.readOnly {
 		http.Error(w, "this calendar is read-only", http.StatusForbidden)
+		return
+	}
+	if s.dropWrites && r.Method == http.MethodPut {
+		w.WriteHeader(http.StatusCreated)
 		return
 	}
 	if m := r.Header.Get("If-Match"); m != "" && (cur == nil || (m != "*" && m != cur.ETag)) {

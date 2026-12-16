@@ -1,5 +1,6 @@
-// Package caldav is BeaconCal's read-only CalDAV client: it discovers a
-// user's calendars and fetches their events. It never writes to the server.
+// Package caldav is BeaconCal's CalDAV client: it discovers a user's
+// calendars and fetches their events, and writes single events on behalf of
+// API keys with write access.
 package caldav
 
 import (
@@ -36,8 +37,12 @@ type Client struct {
 	timeout  time.Duration
 	rec      *statusRecorder
 	hc       webdav.HTTPClient
-	dav      *webdav.Client
-	cal      *caldav.Client
+	// writeHC is used for GET/PUT/DELETE of single objects. It does not
+	// follow redirects: Go would turn a redirected PUT into a GET and
+	// silently drop the event.
+	writeHC webdav.HTTPClient
+	dav     *webdav.Client
+	cal     *caldav.Client
 }
 
 // New creates a client for the given server URL and credentials.
@@ -51,6 +56,12 @@ func New(serverURL, username, password string, timeout time.Duration) (*Client, 
 	if username != "" || password != "" {
 		hc = webdav.HTTPClientWithBasicAuth(rec, username, password)
 	}
+	var writeHC webdav.HTTPClient = &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	if username != "" || password != "" {
+		writeHC = webdav.HTTPClientWithBasicAuth(writeHC, username, password)
+	}
 	dav, err := webdav.NewClient(hc, u.String())
 	if err != nil {
 		return nil, err
@@ -59,7 +70,7 @@ func New(serverURL, username, password string, timeout time.Duration) (*Client, 
 	if err != nil {
 		return nil, err
 	}
-	return &Client{endpoint: u, username: username, password: password, timeout: timeout, rec: rec, hc: hc, dav: dav, cal: cal}, nil
+	return &Client{endpoint: u, username: username, password: password, timeout: timeout, rec: rec, hc: hc, writeHC: writeHC, dav: dav, cal: cal}, nil
 }
 
 // ValidateServerURL checks that s is an absolute http(s) URL.

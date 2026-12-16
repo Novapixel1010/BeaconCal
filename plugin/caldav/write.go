@@ -16,9 +16,10 @@ import (
 
 // Error kinds for write operations, in addition to those of classify.
 const (
-	KindConflict  = "conflict"  // 412: the object changed on the server
-	KindGone      = "gone"      // 404: the object no longer exists
-	KindForbidden = "forbidden" // 403/405: the server refused the change
+	KindConflict  = "conflict"   // 412: the object changed on the server
+	KindGone      = "gone"       // 404: the object no longer exists
+	KindForbidden = "forbidden"  // 403/405: the server refused the change
+	KindNotStored = "not_stored" // the server reported success but the event is not there
 )
 
 // Precondition is an If-Match / If-None-Match condition for a write.
@@ -54,7 +55,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, pre P
 	if pre.IfNoneMatch {
 		req.Header.Set("If-None-Match", "*")
 	}
-	resp, err := c.hc.Do(req)
+	resp, err := c.writeHC.Do(req)
 	if err != nil {
 		return nil, c.classify(err, strings.ToLower(method)+" "+path)
 	}
@@ -68,6 +69,16 @@ func (c *Client) statusError(resp *http.Response, action string) error {
 		detail = ""
 	}
 	host := c.endpoint.Host
+	switch {
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		loc := resp.Header.Get("Location")
+		if loc == "" {
+			loc = "another address"
+		}
+		return &Error{Kind: "protocol", Message: fmt.Sprintf(
+			"%s redirected the request to %s (HTTP %d) instead of trying to %s. BeaconCal does not follow redirects for writes; set the CalDAV server URL in BeaconCal to the address the server redirects to.",
+			host, loc, resp.StatusCode, action)}
+	}
 	switch resp.StatusCode {
 	case http.StatusPreconditionFailed:
 		return &Error{Kind: KindConflict, Message: "The event was changed on the CalDAV server in the meantime. Fetch it again and retry."}
@@ -139,6 +150,29 @@ func (c *Client) DeleteObject(ctx context.Context, path string, pre Precondition
 		return nil
 	}
 	return c.statusError(resp, "delete the event")
+}
+
+// VerifyObject reads back the object at path after a write and checks that
+// it holds an event with the given UID. Some servers (or proxies in front of
+// them) answer a write with success without storing anything; this turns
+// that into an error instead of a silent loss.
+func (c *Client) VerifyObject(ctx context.Context, path, uid string) (*Object, error) {
+	obj, err := c.GetObject(ctx, path)
+	if ErrorKind(err) == KindGone {
+		return nil, &Error{Kind: KindNotStored, Message: fmt.Sprintf(
+			"%s accepted the event but it cannot be found at %s afterwards, so it was not saved. Check that the CalDAV server URL points at the server itself (not a proxy or redirect) and that this account may write to the calendar.",
+			c.endpoint.Host, path)}
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, ev := range obj.Data.Events() {
+		if got, _ := ev.Props.Text(ical.PropUID); got == uid {
+			return obj, nil
+		}
+	}
+	return nil, &Error{Kind: KindNotStored, Message: fmt.Sprintf(
+		"%s accepted the event, but reading it back from %s returned different data, so it was not saved.", c.endpoint.Host, path)}
 }
 
 // ObjectPathFor returns the path for a new object with the given UID in a

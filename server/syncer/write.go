@@ -106,6 +106,19 @@ func (s *Syncer) storeObject(ctx context.Context, cal *store.Calendar, uid strin
 	return s.store.ReplaceUIDEvents(ctx, cal.ID, uid, s.expand(cal, []caldav.Object{obj}, ws, we))
 }
 
+// verify reads an object back after a write so that a success reported by
+// the server (or a proxy) without the event actually being stored is an
+// error rather than a silent divergence, and logs the outcome.
+func (s *Syncer) verify(ctx context.Context, client *caldav.Client, cal *store.Calendar, action, path, uid string) (*caldav.Object, error) {
+	obj, err := client.VerifyObject(ctx, path, uid)
+	if err != nil {
+		s.log.Warn("event write could not be confirmed on CalDAV server", "calendar", cal.Name, "path", path, "error", err)
+		return nil, upstream(err)
+	}
+	s.log.Info("event "+action+" on CalDAV server", "calendar", cal.Name, "path", path)
+	return obj, nil
+}
+
 func newUID() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
@@ -130,10 +143,14 @@ func (s *Syncer) CreateEvent(ctx context.Context, cal *store.Calendar, c EventCh
 	}
 	defer s.lockCalendars(cal.ID)()
 	obj := caldav.Object{Path: caldav.ObjectPathFor(cal.ExternalID, uid), Data: caldav.NewEventObject(c.fields(uid), s.now())}
-	if obj.ETag, err = client.PutObject(ctx, obj.Path, obj.Data, caldav.Precondition{IfNoneMatch: true}); err != nil {
+	if _, err = client.PutObject(ctx, obj.Path, obj.Data, caldav.Precondition{IfNoneMatch: true}); err != nil {
 		return nil, upstream(err)
 	}
-	if err := s.storeObject(ctx, cal, uid, obj); err != nil {
+	saved, err := s.verify(ctx, client, cal, "created", obj.Path, uid)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.storeObject(ctx, cal, uid, *saved); err != nil {
 		return nil, err
 	}
 	return s.store.GetEventByUID(ctx, cal.ID, uid)
@@ -204,10 +221,14 @@ func (s *Syncer) UpdateEvent(ctx context.Context, eventID int64, from, to *store
 	}
 
 	if from.ID == to.ID {
-		if obj.ETag, err = client.PutObject(ctx, obj.Path, obj.Data, caldav.Precondition{IfMatch: obj.ETag}); err != nil {
+		if _, err = client.PutObject(ctx, obj.Path, obj.Data, caldav.Precondition{IfMatch: obj.ETag}); err != nil {
 			return nil, upstream(err)
 		}
-		if err := s.storeObject(ctx, to, ev.ExternalUID, *obj); err != nil {
+		saved, err := s.verify(ctx, client, to, "updated", obj.Path, ev.ExternalUID)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.storeObject(ctx, to, ev.ExternalUID, *saved); err != nil {
 			return nil, err
 		}
 		return s.store.GetEventByUID(ctx, to.ID, ev.ExternalUID)
@@ -217,9 +238,15 @@ func (s *Syncer) UpdateEvent(ctx context.Context, eventID int64, from, to *store
 	// fails, undo the create so the event is not duplicated.
 	oldPath, oldETag := obj.Path, obj.ETag
 	moved := caldav.Object{Path: caldav.ObjectPathFor(to.ExternalID, ev.ExternalUID), Data: obj.Data}
-	if moved.ETag, err = client.PutObject(ctx, moved.Path, moved.Data, caldav.Precondition{IfNoneMatch: true}); err != nil {
+	if _, err = client.PutObject(ctx, moved.Path, moved.Data, caldav.Precondition{IfNoneMatch: true}); err != nil {
 		return nil, upstream(err)
 	}
+	// Only delete the original once the copy is confirmed on the server.
+	saved, err := s.verify(ctx, client, to, "moved", moved.Path, ev.ExternalUID)
+	if err != nil {
+		return nil, err
+	}
+	moved = *saved
 	if err := client.DeleteObject(ctx, oldPath, caldav.Precondition{IfMatch: oldETag}); err != nil && caldav.ErrorKind(err) != caldav.KindGone {
 		if rbErr := client.DeleteObject(context.WithoutCancel(ctx), moved.Path, caldav.Precondition{IfMatch: moved.ETag}); rbErr != nil {
 			s.log.Error("could not roll back event move; it may now exist in both calendars", "uid", ev.ExternalUID, "error", rbErr)
@@ -257,5 +284,10 @@ func (s *Syncer) DeleteEvent(ctx context.Context, eventID int64, cal *store.Cale
 	if err := client.DeleteObject(ctx, obj.Path, caldav.Precondition{IfMatch: obj.ETag}); err != nil && caldav.ErrorKind(err) != caldav.KindGone {
 		return upstream(err)
 	}
+	if _, err := client.GetObject(ctx, obj.Path); err == nil {
+		return writeErr(http.StatusBadGateway, "caldav_not_deleted", fmt.Sprintf(
+			"The CalDAV server accepted the delete, but the event is still at %s.", obj.Path))
+	}
+	s.log.Info("event deleted on CalDAV server", "calendar", cal.Name, "path", obj.Path)
 	return s.store.DeleteUIDEvents(ctx, ev.CalendarID, ev.ExternalUID)
 }
