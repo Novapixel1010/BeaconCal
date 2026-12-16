@@ -74,13 +74,17 @@ func TestAPIKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(key, "bcal_ro_") || !strings.HasPrefix(key, prefix) || len(prefix) != len("bcal_ro_")+8 {
+	if !strings.HasPrefix(key, "bcal_") || strings.HasPrefix(key, "bcal_ro_") || !strings.HasPrefix(key, prefix) || len(prefix) != len("bcal_")+8 {
 		t.Fatalf("key %q prefix %q", key, prefix)
 	}
 	if !LooksLikeAPIKey(key) {
 		t.Error("generated key should look like an API key")
 	}
-	for _, bad := range []string{"", "bcal_ro_", "bcal_ro_short", "other_" + key[8:], key + "!"} {
+	// Keys issued before write access existed keep working.
+	if legacy := "bcal_ro_" + key[5:]; !LooksLikeAPIKey(legacy) {
+		t.Error("legacy bcal_ro_ keys should still be accepted")
+	}
+	for _, bad := range []string{"", "bcal_", "bcal_ro_", "bcal_ro_short", "other_" + key[5:], key + "!"} {
 		if LooksLikeAPIKey(bad) {
 			t.Errorf("LooksLikeAPIKey(%q) = true", bad)
 		}

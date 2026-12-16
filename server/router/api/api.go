@@ -1,6 +1,6 @@
 // Package api implements BeaconCal's HTTP JSON API: the admin API
 // (/api/admin/*), the public frontend API (/api/calendars, /api/events) and
-// the read-only external API (/api/v1/*).
+// the external API (/api/v1/*), read-only unless a key has write access.
 package api
 
 import (
@@ -77,7 +77,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	// External read-only API.
+	// External API (API keys; writes need a write key).
 	mux.Handle("/api/v1/", noStore(s.v1Handler()))
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

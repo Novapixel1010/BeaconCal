@@ -1,11 +1,52 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { adminApi, errorMessage } from "../../api/client";
 import { formatDateTime } from "../../lib/dates";
-import type { AdminCalendar, ApiKey } from "../../types";
+import type { AdminCalendar, ApiKey, ApiKeyAccessMode } from "../../types";
 import type { AdminContext } from "./AdminPanel";
 import { StatusBadge } from "./StatusBadge";
 
-/** Multi-select checkbox list of calendars an API key may read. */
+const WRITE_WARNING =
+  "This key will be able to create, modify, and delete events on the selected calendars. Changes are written to your CalDAV server.";
+
+/** Read Only / Read & Write choice for an API key. */
+function AccessModePicker({
+  value,
+  onChange,
+  name,
+}: {
+  value: ApiKeyAccessMode;
+  onChange: (mode: ApiKeyAccessMode) => void;
+  name: string;
+}) {
+  return (
+    <>
+      <fieldset className="access-picker">
+        <legend>Permissions</legend>
+        <label className="radio-row">
+          <input type="radio" name={name} value="read" checked={value === "read"} onChange={() => onChange("read")} />
+          <span>
+            Read Only (Default)
+            <span className="hint">List calendars and read events.</span>
+          </span>
+        </label>
+        <label className="radio-row">
+          <input type="radio" name={name} value="write" checked={value === "write"} onChange={() => onChange("write")} />
+          <span>
+            Read &amp; Write
+            <span className="hint">Also create, update and delete single events.</span>
+          </span>
+        </label>
+      </fieldset>
+      {value === "write" && (
+        <p className="banner banner-warning access-warning" role="note">
+          <strong>Write access:</strong> {WRITE_WARNING}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** Multi-select checkbox list of calendars an API key may access. */
 function CalendarPicker({
   calendars,
   selected,
@@ -64,7 +105,16 @@ function CopyButton({ text }: { text: string }) {
 }
 
 function KeyReveal({ apiKey, secret, onDismiss }: { apiKey: ApiKey; secret: string; onDismiss: () => void }) {
-  const example = `curl -H "Authorization: Bearer ${secret}" ${window.location.origin}/api/v1/events`;
+  const origin = window.location.origin;
+  const firstCalendar = apiKey.calendar_ids[0] ?? 1;
+  const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+  const example =
+    apiKey.access_mode === "write"
+      ? `curl -H "Authorization: Bearer ${secret}" ${origin}/api/v1/events\n\n` +
+        `curl -X POST -H "Authorization: Bearer ${secret}" -H "Content-Type: application/json" \\\n` +
+        `  -d '{"calendar_id": ${firstCalendar}, "title": "Team sync", "start": "${tomorrow}T10:00:00Z", "end": "${tomorrow}T11:00:00Z"}' \\\n` +
+        `  ${origin}/api/v1/events`
+      : `curl -H "Authorization: Bearer ${secret}" ${origin}/api/v1/events`;
   return (
     <div className="banner banner-warning key-reveal" role="alert">
       <p>
@@ -76,7 +126,7 @@ function KeyReveal({ apiKey, secret, onDismiss }: { apiKey: ApiKey; secret: stri
         <CopyButton text={secret} />
       </div>
       <details>
-        <summary>Example request</summary>
+        <summary>{apiKey.access_mode === "write" ? "Example requests" : "Example request"}</summary>
         <pre className="mono">{example}</pre>
       </details>
       <button type="button" className="primary" onClick={onDismiss}>
@@ -89,6 +139,7 @@ function KeyReveal({ apiKey, secret, onDismiss }: { apiKey: ApiKey; secret: stri
 function KeyCard({ apiKey, ctx, onChanged }: { apiKey: ApiKey; ctx: AdminContext; onChanged: (k: ApiKey) => void }) {
   const [editing, setEditing] = useState(false);
   const [selection, setSelection] = useState<Set<number>>(new Set(apiKey.calendar_ids));
+  const [mode, setMode] = useState<ApiKeyAccessMode>(apiKey.access_mode);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const revoked = apiKey.status === "revoked";
@@ -97,7 +148,7 @@ function KeyCard({ apiKey, ctx, onChanged }: { apiKey: ApiKey; ctx: AdminContext
     setBusy(true);
     setError(null);
     try {
-      onChanged(await ctx.run(() => adminApi.updateApiKey(apiKey.id, { calendar_ids: [...selection] })));
+      onChanged(await ctx.run(() => adminApi.updateApiKey(apiKey.id, { calendar_ids: [...selection], access_mode: mode })));
       setEditing(false);
     } catch (err) {
       setError(errorMessage(err));
@@ -125,6 +176,7 @@ function KeyCard({ apiKey, ctx, onChanged }: { apiKey: ApiKey; ctx: AdminContext
         <div>
           <h4>{apiKey.name}</h4>
           <code className="mono muted">{apiKey.key_prefix}…</code> <StatusBadge status={revoked ? "revoked" : "active"} />
+          <StatusBadge status={apiKey.access_mode} />
         </div>
         {!revoked && !editing && (
           <div className="key-card-actions">
@@ -133,6 +185,7 @@ function KeyCard({ apiKey, ctx, onChanged }: { apiKey: ApiKey; ctx: AdminContext
               className="secondary"
               onClick={() => {
                 setSelection(new Set(apiKey.calendar_ids));
+                setMode(apiKey.access_mode);
                 setEditing(true);
               }}
             >
@@ -162,7 +215,13 @@ function KeyCard({ apiKey, ctx, onChanged }: { apiKey: ApiKey; ctx: AdminContext
       </dl>
       {editing ? (
         <div className="key-edit">
-          <CalendarPicker calendars={ctx.calendars} selected={selection} onChange={setSelection} legend="Calendars this key can read" />
+          <AccessModePicker value={mode} onChange={setMode} name={`access-mode-${apiKey.id}`} />
+          <CalendarPicker
+            calendars={ctx.calendars}
+            selected={selection}
+            onChange={setSelection}
+            legend={mode === "write" ? "Calendars this key can read and write" : "Calendars this key can read"}
+          />
           <div className="form-actions">
             <button type="button" className="secondary" onClick={() => setEditing(false)} disabled={busy}>
               Cancel
@@ -174,7 +233,7 @@ function KeyCard({ apiKey, ctx, onChanged }: { apiKey: ApiKey; ctx: AdminContext
         </div>
       ) : (
         <div className="key-calendars">
-          <span className="muted small">Can read:</span>
+          <span className="muted small">{apiKey.access_mode === "write" ? "Can read & write:" : "Can read:"}</span>
           {apiKey.calendars.length === 0 ? (
             <span className="muted small"> no calendars</span>
           ) : (
@@ -203,6 +262,7 @@ export function ApiKeysSection({ ctx }: { ctx: AdminContext }) {
   const [keys, setKeys] = useState<ApiKey[] | null>(null);
   const [name, setName] = useState("");
   const [selection, setSelection] = useState<Set<number>>(new Set());
+  const [mode, setMode] = useState<ApiKeyAccessMode>("read");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [revealed, setRevealed] = useState<{ apiKey: ApiKey; secret: string } | null>(null);
@@ -222,11 +282,12 @@ export function ApiKeysSection({ ctx }: { ctx: AdminContext }) {
     setCreating(true);
     setError(null);
     try {
-      const res = await ctx.run(() => adminApi.createApiKey(name.trim(), [...selection]));
+      const res = await ctx.run(() => adminApi.createApiKey(name.trim(), [...selection], mode));
       setRevealed({ apiKey: res.api_key, secret: res.key });
       setKeys((prev) => [res.api_key, ...(prev ?? [])]);
       setName("");
       setSelection(new Set());
+      setMode("read");
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -239,19 +300,26 @@ export function ApiKeysSection({ ctx }: { ctx: AdminContext }) {
   return (
     <div className="section">
       <p className="section-intro">
-        API keys give read-only access to <code>/api/v1/calendars</code> and <code>/api/v1/events</code> for the calendars you choose, including
-        calendars hidden from the frontend.
+        API keys give access to <code>/api/v1/calendars</code> and <code>/api/v1/events</code> for the calendars you choose, including calendars
+        hidden from the frontend. Keys are read-only unless you grant write access, which lets them create, update and delete events on their
+        calendars.
       </p>
 
       {revealed && <KeyReveal apiKey={revealed.apiKey} secret={revealed.secret} onDismiss={() => setRevealed(null)} />}
 
       <form className="form create-key" onSubmit={create}>
-        <h3>Create a read-only key</h3>
+        <h3>Create an API key</h3>
         <label>
           Name
           <input value={name} maxLength={100} placeholder="e.g. Office dashboard" onChange={(e) => setName(e.target.value)} />
         </label>
-        <CalendarPicker calendars={ctx.calendars} selected={selection} onChange={setSelection} legend="Grant read access to" />
+        <AccessModePicker value={mode} onChange={setMode} name="access-mode-new" />
+        <CalendarPicker
+          calendars={ctx.calendars}
+          selected={selection}
+          onChange={setSelection}
+          legend={mode === "write" ? "Grant read & write access to" : "Grant read access to"}
+        />
         {selection.size === 0 && ctx.calendars.length > 0 && <p className="hint">A key without calendars can authenticate but returns no data.</p>}
         <div className="form-actions">
           <button type="submit" className="primary" disabled={creating}>

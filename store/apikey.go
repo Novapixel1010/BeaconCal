@@ -9,15 +9,30 @@ import (
 
 // APIKey is a scoped, read-only API key. The secret itself is never stored.
 type APIKey struct {
-	ID          int64
-	Name        string
-	KeyPrefix   string
-	KeyHash     string
-	RevokedAt   *time.Time
-	CreatedAt   time.Time
-	LastUsedAt  *time.Time
+	ID         int64
+	Name       string
+	KeyPrefix  string
+	KeyHash    string
+	RevokedAt  *time.Time
+	CreatedAt  time.Time
+	LastUsedAt *time.Time
+	// AccessMode is AccessRead or AccessWrite.
+	AccessMode  string
 	CalendarIDs []int64
 }
+
+// API key access modes. Write access is key-level: it applies to every
+// calendar the key is granted.
+const (
+	AccessRead  = "read"
+	AccessWrite = "write"
+)
+
+// ValidAccessMode reports whether m is a known access mode.
+func ValidAccessMode(m string) bool { return m == AccessRead || m == AccessWrite }
+
+// CanWrite reports whether the key may create, update and delete events.
+func (k *APIKey) CanWrite() bool { return k.AccessMode == AccessWrite }
 
 // ErrUnknownCalendar is returned when an API key is granted a calendar ID that does not exist.
 var ErrUnknownCalendar = errors.New("unknown calendar id")
@@ -25,13 +40,13 @@ var ErrUnknownCalendar = errors.New("unknown calendar id")
 // ErrRevoked is returned when modifying a revoked API key.
 var ErrRevoked = errors.New("api key is revoked")
 
-const apiKeyCols = `id, name, key_prefix, key_hash, revoked_at, created_at, last_used_at`
+const apiKeyCols = `id, name, key_prefix, key_hash, revoked_at, created_at, last_used_at, access_mode`
 
 func scanAPIKey(row interface{ Scan(...any) error }) (*APIKey, error) {
 	var k APIKey
 	var revoked, used sql.NullInt64
 	var created int64
-	err := row.Scan(&k.ID, &k.Name, &k.KeyPrefix, &k.KeyHash, &revoked, &created, &used)
+	err := row.Scan(&k.ID, &k.Name, &k.KeyPrefix, &k.KeyHash, &revoked, &created, &used, &k.AccessMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -76,11 +91,11 @@ func setGrants(ctx context.Context, tx *sql.Tx, keyID int64, ids []int64) error 
 
 // CreateAPIKey stores a new key (by hash) and its calendar grants.
 // calendarIDs must be de-duplicated by the caller.
-func (s *Store) CreateAPIKey(ctx context.Context, name, prefix, hash string, calendarIDs []int64) (*APIKey, error) {
+func (s *Store) CreateAPIKey(ctx context.Context, name, prefix, hash, accessMode string, calendarIDs []int64) (*APIKey, error) {
 	var id int64
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `INSERT INTO api_keys (name, key_prefix, key_hash, created_at) VALUES (?, ?, ?, ?)`,
-			name, prefix, hash, s.unix())
+		res, err := tx.ExecContext(ctx, `INSERT INTO api_keys (name, key_prefix, key_hash, access_mode, created_at) VALUES (?, ?, ?, ?, ?)`,
+			name, prefix, hash, accessMode, s.unix())
 		if err != nil {
 			return err
 		}
@@ -168,6 +183,7 @@ func (s *Store) grantsByKey(ctx context.Context, keyID *int64) (map[int64][]int6
 // APIKeyPatch updates a key's name and/or calendar grants; nil fields are kept.
 type APIKeyPatch struct {
 	Name        *string
+	AccessMode  *string
 	CalendarIDs *[]int64
 }
 
@@ -183,6 +199,11 @@ func (s *Store) UpdateAPIKey(ctx context.Context, id int64, p APIKeyPatch) (*API
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		if p.Name != nil {
 			if _, err := tx.ExecContext(ctx, `UPDATE api_keys SET name = ? WHERE id = ?`, *p.Name, id); err != nil {
+				return err
+			}
+		}
+		if p.AccessMode != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE api_keys SET access_mode = ? WHERE id = ?`, *p.AccessMode, id); err != nil {
 				return err
 			}
 		}

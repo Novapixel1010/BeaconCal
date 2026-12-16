@@ -24,6 +24,9 @@ type Server struct {
 	objects   map[string][]caldav.CalendarObject // calendar path -> objects
 	// Delay, if set, is applied to every request (to simulate timeouts).
 	Delay time.Duration
+	// readOnly makes every PUT and DELETE fail with 403.
+	readOnly bool
+	etagSeq  int
 }
 
 // New starts a server with the given credentials.
@@ -47,9 +50,124 @@ func New(username, password string) *Server {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		if strings.HasSuffix(r.URL.Path, ".ics") && (r.Method == http.MethodGet || r.Method == http.MethodPut || r.Method == http.MethodDelete) {
+			s.serveObject(w, r)
+			return
+		}
 		h.ServeHTTP(w, r)
 	}))
 	return s
+}
+
+// SetReadOnly makes the server refuse writes (as a read-only share would).
+func (s *Server) SetReadOnly(ro bool) {
+	s.mu.Lock()
+	s.readOnly = ro
+	s.mu.Unlock()
+}
+
+func (s *Server) nextETagLocked() string {
+	s.etagSeq++
+	return fmt.Sprintf(`"%d"`, s.etagSeq+1)
+}
+
+// findLocked returns the calendar path and index of the object at path.
+func (s *Server) findLocked(path string) (string, int) {
+	for cp, objs := range s.objects {
+		for i, o := range objs {
+			if o.Path == path {
+				return cp, i
+			}
+		}
+	}
+	return "", -1
+}
+
+// serveObject implements GET, PUT and DELETE of single calendar objects,
+// with If-Match / If-None-Match preconditions.
+func (s *Server) serveObject(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path := r.URL.Path
+	cp, i := s.findLocked(path)
+	var cur *caldav.CalendarObject
+	if i >= 0 {
+		cur = &s.objects[cp][i]
+	}
+	if r.Method == http.MethodGet {
+		if cur == nil {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", ical.MIMEType+"; charset=utf-8")
+		w.Header().Set("ETag", cur.ETag)
+		_ = ical.NewEncoder(w).Encode(cur.Data)
+		return
+	}
+	if s.readOnly {
+		http.Error(w, "this calendar is read-only", http.StatusForbidden)
+		return
+	}
+	if m := r.Header.Get("If-Match"); m != "" && (cur == nil || (m != "*" && m != cur.ETag)) {
+		http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+		return
+	}
+	if r.Header.Get("If-None-Match") == "*" && cur != nil {
+		http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		if cur == nil {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		s.objects[cp] = append(s.objects[cp][:i:i], s.objects[cp][i+1:]...)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	// PUT
+	dir := path[:strings.LastIndex(path, "/")+1]
+	found := false
+	for _, c := range s.calendars {
+		found = found || c.Path == dir
+	}
+	if !found {
+		http.Error(w, "no such calendar", http.StatusConflict)
+		return
+	}
+	cal, err := ical.NewDecoder(r.Body).Decode()
+	if err != nil {
+		http.Error(w, "bad iCalendar: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	obj := caldav.CalendarObject{Path: path, Data: cal, ModTime: time.Now(), ETag: s.nextETagLocked()}
+	w.Header().Set("ETag", obj.ETag)
+	if cur != nil {
+		*cur = obj
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	s.objects[dir] = append(s.objects[dir], obj)
+	w.WriteHeader(http.StatusCreated)
+}
+
+// Object returns a copy of the object at path, or nil.
+func (s *Server) Object(path string) *caldav.CalendarObject {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp, i := s.findLocked(path)
+	if i < 0 {
+		return nil
+	}
+	o := s.objects[cp][i]
+	return &o
+}
+
+// Objects returns copies of the objects in the calendar with slug.
+func (s *Server) Objects(slug string) []caldav.CalendarObject {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]caldav.CalendarObject(nil), s.objects[CalendarPath(slug)]...)
 }
 
 // SetDelay sets an artificial per-request delay.
@@ -90,7 +208,7 @@ func (s *Server) removeLocked(p string) {
 	delete(s.objects, p)
 }
 
-// AddICS adds a calendar object, given as iCalendar text, to a calendar.
+// AddICS adds or replaces a calendar object, given as iCalendar text, to a calendar.
 func (s *Server) AddICS(slug, name, ics string) {
 	cal, err := ical.NewDecoder(strings.NewReader(strings.ReplaceAll(ics, "\n", "\r\n"))).Decode()
 	if err != nil {
@@ -99,7 +217,13 @@ func (s *Server) AddICS(slug, name, ics string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := CalendarPath(slug)
-	s.objects[p] = append(s.objects[p], caldav.CalendarObject{Path: p + name + ".ics", Data: cal, ModTime: time.Now(), ETag: `"1"`})
+	obj := caldav.CalendarObject{Path: p + name + ".ics", Data: cal, ModTime: time.Now(), ETag: s.nextETagLocked()}
+	// Replace an existing object of the same name (a change made by another client).
+	if cp, i := s.findLocked(obj.Path); i >= 0 {
+		s.objects[cp][i] = obj
+		return
+	}
+	s.objects[p] = append(s.objects[p], obj)
 }
 
 type backend struct{ s *Server }

@@ -2,6 +2,7 @@ import type {
   AdminCalendar,
   AdminSession,
   ApiKey,
+  ApiKeyAccessMode,
   CalDAVConfig,
   CalDAVConfigUpdate,
   CalendarSummary,
@@ -106,9 +107,9 @@ export const adminApi = {
 
   apiKeys: () => request<{ api_keys: ApiKey[] }>("GET", "/api/admin/api-keys").then((r) => r.api_keys),
   apiKey: (id: number) => request<ApiKey>("GET", `/api/admin/api-keys/${id}`),
-  createApiKey: (name: string, calendarIds: number[]) =>
-    request<CreateApiKeyResponse>("POST", "/api/admin/api-keys", { name, calendar_ids: calendarIds }),
-  updateApiKey: (id: number, patch: { name?: string; calendar_ids?: number[] }) =>
+  createApiKey: (name: string, calendarIds: number[], accessMode: ApiKeyAccessMode = "read") =>
+    request<CreateApiKeyResponse>("POST", "/api/admin/api-keys", { name, calendar_ids: calendarIds, access_mode: accessMode }),
+  updateApiKey: (id: number, patch: { name?: string; calendar_ids?: number[]; access_mode?: ApiKeyAccessMode }) =>
     request<ApiKey>("PATCH", `/api/admin/api-keys/${id}`, patch),
   revokeApiKey: (id: number) => request<ApiKey>("DELETE", `/api/admin/api-keys/${id}`),
 

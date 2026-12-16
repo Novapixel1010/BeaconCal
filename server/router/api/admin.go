@@ -274,6 +274,18 @@ func normalizeIDs(ids []int64) ([]int64, string) {
 type createAPIKeyRequest struct {
 	Name        string  `json:"name"`
 	CalendarIDs []int64 `json:"calendar_ids"`
+	// AccessMode is "read" (default) or "write".
+	AccessMode string `json:"access_mode"`
+}
+
+func validateAccessMode(m string) (string, string) {
+	if m == "" {
+		return store.AccessRead, ""
+	}
+	if !store.ValidAccessMode(m) {
+		return "", `access_mode must be "read" or "write"`
+	}
+	return m, ""
 }
 
 type createAPIKeyResponse struct {
@@ -297,12 +309,17 @@ func (s *Service) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_argument", msg)
 		return
 	}
+	mode, msg := validateAccessMode(req.AccessMode)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, "invalid_argument", msg)
+		return
+	}
 	key, prefix, err := secret.NewAPIKey()
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
-	k, err := s.Store.CreateAPIKey(r.Context(), name, prefix, s.Keyring.HashToken(key), ids)
+	k, err := s.Store.CreateAPIKey(r.Context(), name, prefix, s.Keyring.HashToken(key), mode, ids)
 	if errors.Is(err, store.ErrUnknownCalendar) {
 		writeError(w, http.StatusBadRequest, "invalid_argument", "calendar_ids contains an unknown calendar")
 		return
@@ -348,6 +365,7 @@ func (s *Service) handleGetAPIKey(w http.ResponseWriter, r *http.Request) {
 type patchAPIKeyRequest struct {
 	Name        *string  `json:"name"`
 	CalendarIDs *[]int64 `json:"calendar_ids"`
+	AccessMode  *string  `json:"access_mode"`
 }
 
 func (s *Service) handlePatchAPIKey(w http.ResponseWriter, r *http.Request) {
@@ -375,6 +393,13 @@ func (s *Service) handlePatchAPIKey(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		patch.CalendarIDs = &ids
+	}
+	if req.AccessMode != nil {
+		if !store.ValidAccessMode(*req.AccessMode) {
+			writeError(w, http.StatusBadRequest, "invalid_argument", `access_mode must be "read" or "write"`)
+			return
+		}
+		patch.AccessMode = req.AccessMode
 	}
 	k, err := s.Store.UpdateAPIKey(r.Context(), id, patch)
 	switch {

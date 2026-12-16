@@ -1,6 +1,7 @@
 package caldav
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,14 @@ func parseICS(t *testing.T, ics string) *ical.Calendar {
 		t.Fatal(err)
 	}
 	return cal
+}
+
+func objs(cals ...*ical.Calendar) []Object {
+	out := make([]Object, len(cals))
+	for i, c := range cals {
+		out[i] = Object{Path: fmt.Sprintf("/cal/%d.ics", i), ETag: `"e"`, Data: c}
+	}
+	return out
 }
 
 func wrap(body string) string {
@@ -49,7 +58,7 @@ DTEND:20250101T010000Z
 SUMMARY:Old
 END:VEVENT
 `))
-	occ, warns := Expand([]*ical.Calendar{cal}, winStart, winEnd, time.UTC)
+	occ, warns := Expand(objs(cal), winStart, winEnd, time.UTC)
 	if len(warns) != 0 {
 		t.Fatalf("warnings: %v", warns)
 	}
@@ -101,7 +110,7 @@ STATUS:CANCELLED
 SUMMARY:Cancelled
 END:VEVENT
 `))
-	occ, warns := Expand([]*ical.Calendar{cal}, winStart, winEnd, time.UTC)
+	occ, warns := Expand(objs(cal), winStart, winEnd, time.UTC)
 	if len(warns) != 0 {
 		t.Fatalf("warnings: %v", warns)
 	}
@@ -145,7 +154,7 @@ DTEND;TZID=Custom Outlook Zone:20260104T090000
 SUMMARY:Unknown zone
 END:VEVENT
 `))
-	occ, warns := Expand([]*ical.Calendar{cal}, winStart, winEnd, ny)
+	occ, warns := Expand(objs(cal), winStart, winEnd, ny)
 	if len(warns) != 0 {
 		t.Fatalf("warnings: %v", warns)
 	}
@@ -175,7 +184,7 @@ DTSTAMP:20260101T000000Z
 DTSTART:20260110T100000Z
 END:VEVENT
 `))
-	occ, warns := Expand([]*ical.Calendar{cal}, winStart, winEnd, time.UTC)
+	occ, warns := Expand(objs(cal), winStart, winEnd, time.UTC)
 	if len(occ) != 1 || occ[0].Title != "(No title)" || len(warns) != 1 {
 		t.Fatalf("occ=%+v warns=%v", occ, warns)
 	}
@@ -192,12 +201,50 @@ RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=3
 SUMMARY:X
 END:VEVENT
 `))
-	occ, _ := Expand([]*ical.Calendar{cal}, winStart, winEnd, time.UTC)
+	occ, _ := Expand(objs(cal), winStart, winEnd, time.UTC)
 	var got []string
 	for _, o := range occ {
 		got = append(got, o.Start.Format("01-02"))
 	}
 	if want := "01-01|01-05|01-07"; strings.Join(got, "|") != want {
 		t.Fatalf("got %v, want %s", got, want)
+	}
+}
+
+func TestExpandInstanceKeysAndObjectPaths(t *testing.T) {
+	cal := parseICS(t, wrap(`BEGIN:VEVENT
+UID:r
+DTSTAMP:20260101T000000Z
+DTSTART:20260105T100000Z
+DTEND:20260105T110000Z
+RRULE:FREQ=DAILY;COUNT=2
+SUMMARY:R
+END:VEVENT
+BEGIN:VEVENT
+UID:r
+DTSTAMP:20260101T000000Z
+RECURRENCE-ID:20260106T100000Z
+DTSTART:20260106T150000Z
+DTEND:20260106T160000Z
+SUMMARY:R moved
+END:VEVENT
+BEGIN:VEVENT
+UID:s
+DTSTAMP:20260101T000000Z
+DTSTART:20260107T100000Z
+SUMMARY:S
+END:VEVENT
+`))
+	occ, _ := Expand(objs(cal), winStart, winEnd, time.UTC)
+	if len(occ) != 3 {
+		t.Fatalf("got %+v", occ)
+	}
+	jan5 := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC).Unix()
+	jan6 := time.Date(2026, 1, 6, 10, 0, 0, 0, time.UTC).Unix()
+	want := []string{fmt.Sprint(jan5), fmt.Sprint(jan6), ""}
+	for i, o := range occ {
+		if o.InstanceKey != want[i] || o.ObjectPath != "/cal/0.ics" || o.ETag != `"e"` {
+			t.Errorf("occurrence %d: %+v", i, o)
+		}
 	}
 }

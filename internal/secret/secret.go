@@ -121,11 +121,15 @@ func (k *Keyring) HashToken(token string) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-// APIKeyPrefix marks BeaconCal read-only API keys.
-const APIKeyPrefix = "bcal_ro_"
+// APIKeyPrefix marks BeaconCal API keys.
+//
+// Keys created before write access existed start with "bcal_ro_"; they still
+// match this prefix and remain valid. The prefix does not encode the key's
+// permissions, which are stored server-side and can be changed.
+const APIKeyPrefix = "bcal_"
 
 // apiKeyDisplayLen is how many characters of the key (including the prefix)
-// are kept for display, e.g. "bcal_ro_Ab12Cd34".
+// are kept for display, e.g. "bcal_Ab12Cd34".
 const apiKeyDisplayLen = len(APIKeyPrefix) + 8
 
 // NewAPIKey returns a new random API key and its displayable prefix.

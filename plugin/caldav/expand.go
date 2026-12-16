@@ -3,6 +3,7 @@ package caldav
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +24,19 @@ type Occurrence struct {
 	// events, "UTC" for UTC times, or the default zone for floating times).
 	Timezone  string
 	Recurring bool
+	// ObjectPath and ETag identify the CalDAV object the event came from.
+	ObjectPath string
+	ETag       string
+	// InstanceKey identifies an occurrence of a recurring event by its
+	// original start time (Unix seconds); "" for single events.
+	InstanceKey string
+}
+
+// Object is one CalDAV calendar object resource.
+type Object struct {
+	Path string
+	ETag string
+	Data *ical.Calendar
 }
 
 // maxOccurrencesPerEvent caps recurrence expansion to protect against
@@ -35,26 +49,30 @@ const maxOccurrencesPerEvent = 5000
 // instances, and cancelled events or instances are dropped. Floating times
 // are interpreted in defaultLoc. Malformed events are skipped and reported in
 // the returned warnings rather than failing the whole calendar.
-func Expand(objects []*ical.Calendar, windowStart, windowEnd time.Time, defaultLoc *time.Location) ([]Occurrence, []string) {
+func Expand(objects []Object, windowStart, windowEnd time.Time, defaultLoc *time.Location) ([]Occurrence, []string) {
 	if defaultLoc == nil {
 		defaultLoc = time.UTC
 	}
 	type group struct {
-		master    *ical.Component
-		overrides []*ical.Component
+		master     *ical.Component
+		overrides  []*ical.Component
+		path, etag string
 	}
 	groups := map[string]*group{}
 	var order []string
 	var warnings []string
 	for oi, obj := range objects {
-		for ei, ev := range obj.Events() {
+		if obj.Data == nil {
+			continue
+		}
+		for ei, ev := range obj.Data.Events() {
 			uid := propText(ev.Component, ical.PropUID)
 			if uid == "" {
 				uid = fmt.Sprintf("beaconcal-generated-%d-%d", oi, ei)
 			}
 			g, ok := groups[uid]
 			if !ok {
-				g = &group{}
+				g = &group{path: obj.Path, etag: obj.ETag}
 				groups[uid] = g
 				order = append(order, uid)
 			}
@@ -92,6 +110,8 @@ func Expand(objects []*ical.Calendar, windowStart, windowEnd time.Time, defaultL
 				continue
 			}
 			o.Recurring = true
+			o.InstanceKey = strconv.FormatInt(rid.Unix(), 10)
+			o.ObjectPath, o.ETag = g.path, g.etag
 			if overlaps(o) {
 				out = append(out, o)
 			}
@@ -109,6 +129,7 @@ func Expand(objects []*ical.Calendar, windowStart, windowEnd time.Time, defaultL
 			warnings = append(warnings, fmt.Sprintf("event %s: %v", uid, err))
 			continue
 		}
+		base.ObjectPath, base.ETag = g.path, g.etag
 		if set == nil {
 			if overlaps(base) {
 				out = append(out, base)
@@ -128,6 +149,7 @@ func Expand(objects []*ical.Calendar, windowStart, windowEnd time.Time, defaultL
 			}
 			o := base
 			o.Start, o.End, o.Recurring = st, st.Add(dur), true
+			o.InstanceKey = strconv.FormatInt(st.Unix(), 10)
 			if o.AllDay {
 				// Keep all-day boundaries on (UTC) midnight across DST.
 				o.End = addDays(st, int(dur.Round(24*time.Hour)/(24*time.Hour)))

@@ -786,6 +786,11 @@ code {
   gap: 0.6rem;
 }
 
+.key-edit .checkbox-row {
+  display: flex;
+  font-size: 0.9rem;
+}
+
 .key-calendars {
   display: flex;
   align-items: center;
@@ -907,6 +912,49 @@ code {
 .form .toggle-row {
   flex-direction: row;
   gap: 0.6rem;
+}
+
+.badge-read {
+  color: var(--muted);
+}
+
+.badge-write {
+  color: var(--warning);
+}
+
+.access-picker {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.access-picker legend {
+  font-size: 0.9rem;
+  font-weight: 500;
+  padding: 0 0.3rem;
+}
+
+.form .radio-row,
+.radio-row {
+  display: flex;
+  font-size: 0.9rem;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 0.45rem;
+  font-weight: 400;
+  padding: 0.15rem 0;
+}
+
+.radio-row .hint {
+  display: block;
+}
+
+.access-warning {
+  font-size: 0.85rem;
 }
 
 .badge-protected {

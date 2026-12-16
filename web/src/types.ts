@@ -104,11 +104,15 @@ export interface ApiKeyCalendar {
   is_visible_on_frontend: boolean;
 }
 
+/** "read": list calendars and read events. "write": also create, update and delete events. */
+export type ApiKeyAccessMode = "read" | "write";
+
 export interface ApiKey {
   id: number;
   name: string;
   key_prefix: string;
   status: "active" | "revoked";
+  access_mode: ApiKeyAccessMode;
   created_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
