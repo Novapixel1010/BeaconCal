@@ -61,15 +61,16 @@ func toAdminCalendar(c *store.Calendar) adminCalendar {
 }
 
 type event struct {
-	ID          int64     `json:"id"`
-	CalendarID  int64     `json:"calendar_id"`
-	UID         string    `json:"uid"`
-	Title       string    `json:"title"`
-	Description string    `json:"description"`
-	Location    string    `json:"location"`
-	Start       time.Time `json:"start"`
-	End         time.Time `json:"end"`
-	AllDay      bool      `json:"all_day"`
+	ID          int64  `json:"id"`
+	CalendarID  int64  `json:"calendar_id"`
+	UID         string `json:"uid"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Location    string `json:"location"`
+	// Start and End are in the calendar time zone (end exclusive).
+	Start  time.Time `json:"start"`
+	End    time.Time `json:"end"`
+	AllDay bool      `json:"all_day"`
 	// For all-day events, the calendar dates (end exclusive), independent of time zone.
 	StartDate           string `json:"start_date,omitempty"`
 	EndDate             string `json:"end_date,omitempty"`
@@ -77,17 +78,24 @@ type event struct {
 	IsRecurringInstance bool   `json:"is_recurring_instance"`
 }
 
-func toEvents(evs []*store.Event) []event {
+// toEvents converts events for API responses. start and end are given in
+// the calendar time zone loc (RFC 3339 with that zone's offset). All-day
+// events are calendar dates: they are given as midnight in loc of their
+// start_date and end_date.
+func toEvents(evs []*store.Event, loc *time.Location) []event {
 	out := make([]event, len(evs))
 	for i, e := range evs {
 		out[i] = event{
 			ID: e.ID, CalendarID: e.CalendarID, UID: e.ExternalUID, Title: e.Title,
-			Description: e.Description, Location: e.Location, Start: e.StartAt, End: e.EndAt,
+			Description: e.Description, Location: e.Location, Start: e.StartAt.In(loc), End: e.EndAt.In(loc),
 			AllDay: e.AllDay, Timezone: e.Timezone, IsRecurringInstance: e.IsRecurringInstance,
 		}
 		if e.AllDay {
-			out[i].StartDate = e.StartAt.UTC().Format(time.DateOnly)
-			out[i].EndDate = e.EndAt.UTC().Format(time.DateOnly)
+			s, en := e.StartAt.UTC(), e.EndAt.UTC()
+			out[i].StartDate = s.Format(time.DateOnly)
+			out[i].EndDate = en.Format(time.DateOnly)
+			out[i].Start = time.Date(s.Year(), s.Month(), s.Day(), 0, 0, 0, 0, loc)
+			out[i].End = time.Date(en.Year(), en.Month(), en.Day(), 0, 0, 0, 0, loc)
 		}
 	}
 	return out

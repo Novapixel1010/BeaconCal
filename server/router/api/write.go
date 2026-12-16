@@ -292,7 +292,7 @@ func (s *Service) handleV1GetEvent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden", "this API key is not allowed to read the requested calendar")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"event": toEvents([]*store.Event{ev})[0]})
+	writeJSON(w, http.StatusOK, map[string]any{"event": toEvents([]*store.Event{ev}, s.Syncer.Location(r.Context()))[0]})
 }
 
 func (s *Service) handleV1CreateEvent(w http.ResponseWriter, r *http.Request) {
@@ -324,7 +324,7 @@ func (s *Service) handleV1CreateEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Location", fmt.Sprintf("/api/v1/events/%d", ev.ID))
-	writeJSON(w, http.StatusCreated, map[string]any{"event": toEvents([]*store.Event{ev})[0]})
+	writeJSON(w, http.StatusCreated, map[string]any{"event": toEvents([]*store.Event{ev}, s.Syncer.Location(r.Context()))[0]})
 }
 
 func (s *Service) handleV1UpdateEvent(w http.ResponseWriter, r *http.Request) {
@@ -364,7 +364,7 @@ func (s *Service) handleV1UpdateEvent(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"event": toEvents([]*store.Event{updated})[0]})
+	writeJSON(w, http.StatusOK, map[string]any{"event": toEvents([]*store.Event{updated}, s.Syncer.Location(r.Context()))[0]})
 }
 
 func (s *Service) handleV1DeleteEvent(w http.ResponseWriter, r *http.Request) {

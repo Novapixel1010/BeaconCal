@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CalendarEvent } from "../types";
-import { formatTime, monthGrid, occursOn, zonedDateKey } from "./dates";
+import { compareEvents, formatTime, monthGrid, occursOn, zonedDateKey } from "./dates";
 
 const base: CalendarEvent = {
   id: 1, calendar_id: 1, uid: "u", title: "t", description: "", location: "",
@@ -47,5 +47,11 @@ describe("dates", () => {
     const ev = { ...base, start: "2026-03-10T22:00:00Z", end: "2026-03-11T00:00:00Z" };
     expect(occursOn(ev, new Date(2026, 2, 10), "UTC")).toBe(true);
     expect(occursOn(ev, new Date(2026, 2, 11), "UTC")).toBe(false);
+  });
+
+  it("sorts by instant even when offsets differ", () => {
+    const a = { ...base, title: "a", start: "2026-03-10T09:00:00-05:00", end: "2026-03-10T10:00:00-05:00" }; // 14:00Z
+    const b = { ...base, title: "b", start: "2026-03-10T13:00:00Z", end: "2026-03-10T14:00:00Z" };
+    expect([a, b].sort(compareEvents).map((e) => e.title)).toEqual(["b", "a"]);
   });
 });

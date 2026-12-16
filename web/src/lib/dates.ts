@@ -111,5 +111,6 @@ export function formatEventSpan(ev: CalendarEvent, tz?: string): string {
 /** Sort comparator: all-day first, then by start time, then title. */
 export function compareEvents(a: CalendarEvent, b: CalendarEvent): number {
   if (a.all_day !== b.all_day) return a.all_day ? -1 : 1;
-  return a.start.localeCompare(b.start) || a.title.localeCompare(b.title);
+  // Compare instants: start strings may carry different UTC offsets.
+  return Date.parse(a.start) - Date.parse(b.start) || a.title.localeCompare(b.title);
 }

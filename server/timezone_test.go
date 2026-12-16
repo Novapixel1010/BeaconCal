@@ -1,6 +1,7 @@
 package server
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -57,6 +58,42 @@ func TestCalendarTimezoneSetting(t *testing.T) {
 	ev := eventOf(t, r)
 	if ev.Timezone != "America/Chicago" || !ev.Start.Equal(start) {
 		t.Fatalf("created = %+v", ev)
+	}
+	// Responses give times in the calendar zone, with its UTC offset.
+	chi, _ := time.LoadLocation("America/Chicago")
+	if want := `"start":"` + start.In(chi).Format(time.RFC3339) + `"`; !strings.Contains(string(r.body), want) {
+		t.Fatalf("create response %s lacks %s", r.body, want)
+	}
+	lr := e.do(nil, "GET", "/api/v1/events?start="+start.Format(time.DateOnly)+"&end="+start.AddDate(0, 0, 2).Format(time.DateOnly), nil, key...)
+	expect(t, lr, 200)
+	if !strings.Contains(string(lr.body), `"timezone":"America/Chicago","events"`) ||
+		!strings.Contains(string(lr.body), start.In(chi).Format(time.RFC3339)) {
+		t.Fatalf("list response = %s", lr.body)
+	}
+	// Date-only query parameters are days in the calendar zone: an event at
+	// 23:30 Chicago time (05:30 UTC the next day) belongs to its Chicago day.
+	late := time.Date(start.Year(), start.Month(), start.Day(), 23, 30, 0, 0, chi)
+	expect(t, e.do(nil, "POST", "/api/v1/events", map[string]any{"calendar_id": ids["Work"], "title": "Late",
+		"start": late.Format(time.RFC3339), "end": late.Add(20 * time.Minute).Format(time.RFC3339)}, key...), 201)
+	lateDay := late.Format(time.DateOnly)
+	dr := e.do(nil, "GET", "/api/v1/events?start="+lateDay+"&end="+late.AddDate(0, 0, 1).Format(time.DateOnly), nil, key...)
+	expect(t, dr, 200)
+	if !strings.Contains(string(dr.body), `"title":"Late"`) {
+		t.Fatalf("late event missing from its Chicago day: %s", dr.body)
+	}
+	dr = e.do(nil, "GET", "/api/v1/events?start="+late.AddDate(0, 0, 1).Format(time.DateOnly)+"&end="+late.AddDate(0, 0, 2).Format(time.DateOnly), nil, key...)
+	if strings.Contains(string(dr.body), `"title":"Late"`) {
+		t.Fatalf("late event leaked into the next Chicago day: %s", dr.body)
+	}
+
+	// All-day events are dates: midnight in the calendar zone.
+	r = e.do(nil, "POST", "/api/v1/events", map[string]any{"calendar_id": ids["Work"], "title": "Day off", "all_day": true,
+		"start": start.Format(time.DateOnly)}, key...)
+	expect(t, r, 201)
+	day0 := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, chi)
+	if want := `"start":"` + day0.Format(time.RFC3339) + `"`; !strings.Contains(string(r.body), want) ||
+		!strings.Contains(string(r.body), `"start_date":"`+start.Format(time.DateOnly)+`"`) {
+		t.Fatalf("all-day response %s lacks %s", r.body, want)
 	}
 	o := e.dav.Object(caldavtest.CalendarPath("work") + ev.UID + ".ics")
 	if p := o.Data.Events()[0].Props.Get(ical.PropDateTimeStart); p.Params.Get(ical.ParamTimezoneID) != "America/Chicago" {

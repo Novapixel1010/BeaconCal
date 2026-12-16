@@ -184,9 +184,12 @@ where it went. BeaconCal returns `502` when:
   in front of the CalDAV server, or an account with read-only access).
 
 Event fields: `id`, `calendar_id`, `uid`, `title`, `description`, `location`,
-`start`, `end` (RFC 3339 UTC, end exclusive), `all_day`, `start_date` and
-`end_date` (calendar dates for all-day events), `timezone`, and
-`is_recurring_instance`. Recurring events are expanded into individual
+`start`, `end` (RFC 3339 in the calendar time zone, with its UTC offset, e.g.
+`2026-12-12T08:00:00-06:00`; end exclusive), `all_day`, `start_date` and
+`end_date` (calendar dates for all-day events, whose `start`/`end` are midnight
+in the calendar time zone), `timezone` (the event's own zone), and
+`is_recurring_instance`. Events responses also carry a top-level `timezone`:
+the calendar time zone the times are given in. Recurring events are expanded into individual
 occurrences, honouring `RRULE`, `RDATE`, `EXDATE`, `RECURRENCE-ID` overrides and
 cancellations.
 
@@ -203,12 +206,20 @@ send `""` to fall back to `BEACONCAL_TIMEZONE`). It is used to:
   such as eM Client then show them in this zone instead of UTC.
 - **Interpret "floating" times** (times without a zone) and unknown `TZID`s
   during sync. Changing the zone starts a sync, so these are recomputed.
+- **Give API times in the calendar zone.** Event `start`/`end` (and the events
+  response's `start`/`end` range) are RFC 3339 timestamps with the calendar
+  zone's offset, for example `2026-12-12T08:00:00-06:00` rather than
+  `2026-12-12T14:00:00Z`. It is the same instant, so any RFC 3339 parser reads
+  it correctly. Compare times as instants, not as strings.
 
 Events that already have a time zone keep it. They happen at the same moment,
 and are only shown in the calendar zone. All-day events are dates and are not
-affected. API responses report `start` and `end` in UTC, along with each event's
-own `timezone`. `GET /api/calendars` and `GET /api/v1/calendars` include the
-calendar `timezone`.
+affected.
+
+`GET /api/calendars`, `GET /api/v1/calendars` and the events responses include
+the calendar `timezone`. Each event still reports its own `timezone`. Query
+parameters accept any offset (or `Z`). A `YYYY-MM-DD` date means midnight in
+the calendar time zone, and so does the default start ("today").
 
 ### Public frontend API
 
