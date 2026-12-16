@@ -28,11 +28,14 @@ type eventParams struct {
 	calendarIDs []int64 // explicitly requested; nil means "all readable"
 }
 
-func parseTimeParam(v string) (time.Time, error) {
+// parseTimeParam parses an RFC 3339 timestamp, or a YYYY-MM-DD date, which
+// means midnight in the calendar time zone loc.
+func parseTimeParam(v string, loc *time.Location) (time.Time, error) {
 	if t, err := time.Parse(time.RFC3339, v); err == nil {
 		return t.UTC(), nil
 	}
-	return time.Parse(time.DateOnly, v)
+	t, err := time.ParseInLocation(time.DateOnly, v, loc)
+	return t.UTC(), err
 }
 
 func (s *Service) parseEventParams(w http.ResponseWriter, r *http.Request) (*eventParams, bool) {
@@ -43,16 +46,17 @@ func (s *Service) parseEventParams(w http.ResponseWriter, r *http.Request) (*eve
 		return nil, false
 	}
 	var err error
+	loc := s.Syncer.Location(r.Context())
 	if v := q.Get("start"); v != "" {
-		if p.start, err = parseTimeParam(v); err != nil {
+		if p.start, err = parseTimeParam(v, loc); err != nil {
 			return bad("start must be an RFC 3339 timestamp or YYYY-MM-DD date")
 		}
 	} else {
-		now := s.now().UTC()
-		p.start = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+		now := s.now().In(loc)
+		p.start = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc).UTC()
 	}
 	if v := q.Get("end"); v != "" {
-		if p.end, err = parseTimeParam(v); err != nil {
+		if p.end, err = parseTimeParam(v, loc); err != nil {
 			return bad("end must be an RFC 3339 timestamp or YYYY-MM-DD date")
 		}
 	} else {
@@ -115,6 +119,7 @@ func selectCalendars(readable []*store.Calendar, requested []int64) (ids []int64
 type eventsResponse struct {
 	Start     time.Time `json:"start"`
 	End       time.Time `json:"end"`
+	Timezone  string    `json:"timezone"` // the calendar time zone that start/end values are given in
 	Events    []event   `json:"events"`
 	Truncated bool      `json:"truncated"`
 }
@@ -129,7 +134,8 @@ func (s *Service) writeEvents(w http.ResponseWriter, r *http.Request, ids []int6
 	if truncated {
 		evs = evs[:p.limit]
 	}
-	writeJSON(w, http.StatusOK, eventsResponse{Start: p.start, End: p.end, Events: toEvents(evs), Truncated: truncated})
+	loc := s.Syncer.Location(r.Context())
+	writeJSON(w, http.StatusOK, eventsResponse{Start: p.start.In(loc), End: p.end.In(loc), Timezone: loc.String(), Events: toEvents(evs, loc), Truncated: truncated})
 }
 
 // ---- Public frontend API ----
@@ -140,7 +146,7 @@ func (s *Service) handlePublicCalendars(w http.ResponseWriter, r *http.Request) 
 		s.internalError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"calendars": toPublicCalendars(cals)})
+	writeJSON(w, http.StatusOK, map[string]any{"calendars": toPublicCalendars(cals), "timezone": s.Syncer.Location(r.Context()).String()})
 }
 
 func (s *Service) handlePublicEvents(w http.ResponseWriter, r *http.Request) {
@@ -261,7 +267,7 @@ func (s *Service) handleV1Calendars(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"calendars": toPublicCalendars(cals)})
+	writeJSON(w, http.StatusOK, map[string]any{"calendars": toPublicCalendars(cals), "timezone": s.Syncer.Location(r.Context()).String()})
 }
 
 func (s *Service) handleV1Events(w http.ResponseWriter, r *http.Request) {

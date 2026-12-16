@@ -149,3 +149,13 @@ export interface ViewAccessUpdate {
   password?: string;
   clear_password?: boolean;
 }
+
+/** Calendar time zone setting from GET /api/admin/timezone. */
+export interface TimezoneSetting {
+  /** Zone chosen by an admin, or "" to use the server default. */
+  timezone: string;
+  /** Zone in use. */
+  effective: string;
+  /** Server default (BEACONCAL_TIMEZONE). */
+  default: string;
+}

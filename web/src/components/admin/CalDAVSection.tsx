@@ -83,7 +83,8 @@ export function CalDAVSection({ ctx }: { ctx: AdminContext }) {
   return (
     <div className="section">
       <p className="section-intro">
-        Connect BeaconCal to a CalDAV server. BeaconCal only ever reads from it. The password is encrypted at rest and is never shown again.
+        Connect BeaconCal to a CalDAV server. BeaconCal reads your calendars from it, and writes events back only for API keys you have
+        given Read &amp; Write access. The password is encrypted at rest and is never shown again.
       </p>
 
       {config && (

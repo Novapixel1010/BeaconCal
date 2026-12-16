@@ -1,10 +1,19 @@
 # BeaconCal
 
-A view-only calendar with an API. BeaconCal syncs calendars from a CalDAV
-server, publishes the ones you choose on a read-only web calendar, and serves
-any calendar, including ones hidden from the web view, to integrations through
-scoped API keys. Keys are read-only by default. An admin can grant a key write
-access, which lets it create, update and delete events, written back to CalDAV.
+BeaconCal is a bridge between your CalDAV calendar and everything else. It
+connects to the CalDAV server you already use (Nextcloud, Radicale, Baïkal,
+Fastmail…) and gives your services a simple, modern JSON API in place of
+CalDAV and iCalendar: dashboards, bots, booking forms, home automation and
+scripts. It can also publish chosen calendars as a web view, which you can
+protect with a visitor password.
+
+- **Read-only by default.** Each integration gets its own API key, limited to
+  the calendars you pick.
+- **Read & write when you choose.** An admin can give a key write access. It
+  can then create, update and delete events on its calendars. BeaconCal writes
+  those changes straight to your CalDAV server, so they appear in every
+  connected calendar app (Thunderbird, eM Client, Apple Calendar, DAVx⁵…) the
+  next time that app syncs.
 
 - **Go** backend (standard library HTTP router, SQLite via `modernc.org/sqlite`, no cgo)
 - **React 19 + TypeScript + Vite 8** frontend, embedded in the Go binary
@@ -28,8 +37,10 @@ Open <http://localhost:8081>, click **Settings** (bottom-right), sign in, then:
 1. **CalDAV Settings**: enter the server URL, username and password, save, and click **Test connection & sync**.
 2. **Frontend Calendars**: switch on **Show on Frontend** for the calendars that should be public.
    New calendars start hidden, so nothing becomes public until you opt in.
-3. **Visitor Access** (optional): require an 8–12 character password to view the calendar, e.g. for a chess club or family schedule.
-4. **API Keys**: create a key, choose which calendars it may read, and copy the key. It is shown only once.
+3. **Time Zone**: choose the calendar time zone, for example `America/Chicago`. It applies to all events (see [Time zone](#time-zone)).
+4. **Visitor Access** (optional): require an 8–12 character password to view the calendar, e.g. for a chess club or family schedule.
+5. **API Keys**: create a key, choose **Read Only** (the default) or **Read & Write**, choose its calendars, and copy the key. It is shown only once.
+   Write access needs no other setup. Changes go straight to the CalDAV server with the account configured in step 1, so that account must be allowed to write to those calendars.
 
 ## Configuration
 
@@ -42,7 +53,7 @@ All configuration is via environment variables.
 | `BEACONCAL_ADDR` | `:8081` | Listen address. |
 | `BEACONCAL_DATA_DIR` | `./data` (`/var/opt/beaconcal` in Docker) | Directory for the SQLite database. |
 | `BEACONCAL_DB_PATH` | `$DATA_DIR/beaconcal.db` | Database file. |
-| `BEACONCAL_TIMEZONE` | `UTC` | IANA zone used for "floating" iCalendar times and unknown `TZID`s. |
+| `BEACONCAL_TIMEZONE` | `UTC` | Default calendar time zone (IANA name). The **Time Zone** tab in the admin panel overrides it. |
 | `BEACONCAL_SESSION_TTL` | `168h` | Admin session lifetime. |
 | `BEACONCAL_CALDAV_TIMEOUT` | `30s` | Per-request CalDAV timeout. |
 | `BEACONCAL_SYNC_PAST_DAYS` / `BEACONCAL_SYNC_FUTURE_DAYS` | `90` / `365` | Window of events synced and recurring-event expansion. |
@@ -82,7 +93,7 @@ switch a key's mode at any time without changing its secret.
 
 | Endpoint | Description |
 | --- | --- |
-| `GET /api/v1/calendars` | Calendars granted to this key. Frontend visibility does not matter. Disabled calendars, and calendars removed from the CalDAV server, are left out. |
+| `GET /api/v1/calendars` | Calendars granted to this key, plus the calendar `timezone`. Frontend visibility does not matter. Disabled calendars, and calendars removed from the CalDAV server, are left out. |
 | `GET /api/v1/events` | Events from the key's calendars. Query: `start`, `end` (RFC 3339 or `YYYY-MM-DD`, at most 366 days apart; defaults to today plus 31 days), `calendar_id` (repeatable or comma-separated), `limit` (1–5000, default 2000; `truncated: true` when more matched). |
 | `GET /api/v1/events/{id}` | One event: `{"event": {...}}`. |
 | `POST /api/v1/events` | **Write keys only.** Create an event. Returns `201` with `{"event": {...}}` and a `Location` header. |
@@ -106,9 +117,11 @@ Write request body:
 ```
 
 - **Timed events:** `start` and `end` are RFC 3339 timestamps, and `end` must
-  not be before `start`. `timezone` is an optional IANA zone. With it, the
-  event is stored with a `TZID` and a matching `VTIMEZONE`. Without it, the
-  event is stored in UTC.
+  not be before `start`. `timezone` is an optional IANA zone. The event is
+  stored in that zone, with a `TZID` and a matching `VTIMEZONE`. If you omit
+  it (or send `""`), the event uses the calendar time zone. Send `"UTC"` to
+  store it in UTC. `PATCH` keeps an event's existing zone unless you send a
+  new one.
 - **All-day events** (`"all_day": true`): `start` and `end` are `YYYY-MM-DD`
   dates, and `end` is exclusive. If you leave out `end`, it defaults to the day
   after `start`. `timezone` must be omitted. On `PATCH`, switching `all_day`
@@ -148,20 +161,65 @@ The CalDAV server stays the source of truth:
    attendees, categories…) are kept, and `SEQUENCE` is increased.
 3. It writes with `If-Match: <etag>`, or with `If-None-Match: *` when creating.
    A `412` from the server becomes `409 conflict`.
-4. Only once the server has accepted the change does BeaconCal update its
-   local copy, from the exact object it wrote. If the server refuses, nothing
+4. It reads the event back from the server to confirm it was really stored.
+   Only then does BeaconCal update its local copy, from the server's version. If the server refuses, nothing
    changes locally. Moving an event between calendars creates the new object,
    then deletes the old one, and rolls back the create if the delete fails.
 
 Event `id`s stay the same across syncs and when an event moves between
 calendars.
 
+Other calendar apps (eM Client, Thunderbird, phones…) pick up the change the
+next time they sync with the CalDAV server. Most sync every few minutes, and
+you can usually force a sync by hand.
+
+**Troubleshooting writes.** Every write is logged, e.g.
+`event created on CalDAV server calendar=Work path=/…/abc.ics`, so you can see
+where it went. BeaconCal returns `502` when:
+
+- the server redirects the write (the error names the target address). Set
+  that address as the server URL, because BeaconCal does not follow redirects
+  for writes.
+- the server reports success but the event cannot be read back (often a proxy
+  in front of the CalDAV server, or an account with read-only access).
+
 Event fields: `id`, `calendar_id`, `uid`, `title`, `description`, `location`,
-`start`, `end` (RFC 3339 UTC, end exclusive), `all_day`, `start_date` and
-`end_date` (calendar dates for all-day events), `timezone`, and
-`is_recurring_instance`. Recurring events are expanded into individual
+`start`, `end` (RFC 3339 in the calendar time zone, with its UTC offset, e.g.
+`2026-12-12T08:00:00-06:00`; end exclusive), `all_day`, `start_date` and
+`end_date` (calendar dates for all-day events, whose `start`/`end` are midnight
+in the calendar time zone), `timezone` (the event's own zone), and
+`is_recurring_instance`. Events responses also carry a top-level `timezone`:
+the calendar time zone the times are given in. Recurring events are expanded into individual
 occurrences, honouring `RRULE`, `RDATE`, `EXDATE`, `RECURRENCE-ID` overrides and
 cancellations.
+
+### Time zone
+
+One calendar time zone applies to all events. Set it in **Settings → Time
+Zone** (`GET` / `PUT /api/admin/timezone` with `{"timezone": "America/Chicago"}`;
+send `""` to fall back to `BEACONCAL_TIMEZONE`). It is used to:
+
+- **Show times on the web calendar.** Every visitor sees the calendar zone,
+  whatever zone their device is in, and the toolbar says which zone that is
+  when it differs from theirs.
+- **Store events written through the API without a `timezone`.** Calendar apps
+  such as eM Client then show them in this zone instead of UTC.
+- **Interpret "floating" times** (times without a zone) and unknown `TZID`s
+  during sync. Changing the zone starts a sync, so these are recomputed.
+- **Give API times in the calendar zone.** Event `start`/`end` (and the events
+  response's `start`/`end` range) are RFC 3339 timestamps with the calendar
+  zone's offset, for example `2026-12-12T08:00:00-06:00` rather than
+  `2026-12-12T14:00:00Z`. It is the same instant, so any RFC 3339 parser reads
+  it correctly. Compare times as instants, not as strings.
+
+Events that already have a time zone keep it. They happen at the same moment,
+and are only shown in the calendar zone. All-day events are dates and are not
+affected.
+
+`GET /api/calendars`, `GET /api/v1/calendars` and the events responses include
+the calendar `timezone`. Each event still reports its own `timezone`. Query
+parameters accept any offset (or `Z`). A `YYYY-MM-DD` date means midnight in
+the calendar time zone, and so does the default start ("today").
 
 ### Public frontend API
 
@@ -200,6 +258,7 @@ valid session gets `401`.
 | `POST /api/admin/caldav/test-sync` | Discover calendars and sync now. Returns a result with an actionable message (auth failure, timeout, DNS, TLS, no calendars…). |
 | `GET /api/admin/calendars`, `PATCH /api/admin/calendars` (bulk) and `PATCH /api/admin/calendars/{id}` | List calendars, or set `is_visible_on_frontend` and `enabled`. |
 | `GET` / `POST /api/admin/api-keys` | List keys with their granted calendars and `access_mode`, or create a key (`{"name", "calendar_ids", "access_mode"?}`, where `access_mode` is `"read"` (the default) or `"write"`). The plaintext `key` appears **only** in the creation response. |
+| `GET` / `PUT /api/admin/timezone` | Read the calendar time zone (`timezone` is the chosen zone or `""`, `effective` is the zone in use, `default` is `BEACONCAL_TIMEZONE`), or set it with `{"timezone"}`. An invalid IANA name gets `400`. |
 | `GET` / `PUT /api/admin/view-access` | Read the visitor password settings (`enabled`, `password_set`, `password_length`; never the password or hash), or update them with `{"enabled", "password"?, "clear_password"?}`. Leave `password` out to keep the current one. You can't turn protection on until a password has been set. |
 | `GET` / `PATCH` / `DELETE /api/admin/api-keys/{id}` | Inspect a key, change its `name`, `calendar_ids` or `access_mode` (the secret stays the same), or revoke it. |
 

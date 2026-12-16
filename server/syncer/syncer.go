@@ -263,15 +263,37 @@ func (s *Syncer) syncCalendar(ctx context.Context, client *caldav.Client, cal *s
 	if err != nil {
 		return 0, err
 	}
-	events := s.expand(cal, objs, start, end)
+	events := s.expand(ctx, cal, objs, start, end)
 	if err := s.store.ReplaceCalendarEvents(ctx, cal.ID, events); err != nil {
 		return 0, fmt.Errorf("saving events failed: %w", err)
 	}
 	return len(events), nil
 }
 
-func (s *Syncer) expand(cal *store.Calendar, objs []caldav.Object, start, end time.Time) []store.Event {
-	occ, warnings := caldav.Expand(objs, start, end, s.prof.DefaultTimezone)
+// Location returns the calendar time zone: the one chosen in the admin
+// panel, or BEACONCAL_TIMEZONE when none was chosen. It is used for floating
+// (zone-less) iCalendar times, for API writes that name no time zone, and
+// by the web calendar.
+func (s *Syncer) Location(ctx context.Context) *time.Location {
+	tz, err := s.store.GetTimezoneSetting(ctx)
+	if err != nil {
+		s.log.Warn("could not read the time zone setting", "error", err)
+	}
+	if tz != "" {
+		if loc, err := time.LoadLocation(tz); err == nil {
+			return loc
+		}
+		s.log.Warn("ignoring invalid saved time zone", "timezone", tz)
+	}
+	return s.prof.DefaultTimezone
+}
+
+// DefaultLocation is the BEACONCAL_TIMEZONE zone, used when no time zone
+// has been chosen in the admin panel.
+func (s *Syncer) DefaultLocation() *time.Location { return s.prof.DefaultTimezone }
+
+func (s *Syncer) expand(ctx context.Context, cal *store.Calendar, objs []caldav.Object, start, end time.Time) []store.Event {
+	occ, warnings := caldav.Expand(objs, start, end, s.Location(ctx))
 	for _, w := range warnings {
 		s.log.Warn("skipped malformed calendar data", "calendar", cal.Name, "detail", w)
 	}

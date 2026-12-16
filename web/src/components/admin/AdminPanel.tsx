@@ -5,13 +5,15 @@ import { Modal } from "../Modal";
 import { ApiKeysSection } from "./ApiKeysSection";
 import { CalDAVSection } from "./CalDAVSection";
 import { CalendarsSection } from "./CalendarsSection";
+import { TimezoneSection } from "./TimezoneSection";
 import { VisitorAccessSection } from "./VisitorAccessSection";
 
-type Tab = "caldav" | "calendars" | "visitor-access" | "api-keys";
+type Tab = "caldav" | "calendars" | "timezone" | "visitor-access" | "api-keys";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "caldav", label: "CalDAV Settings" },
   { id: "calendars", label: "Frontend Calendars" },
+  { id: "timezone", label: "Time Zone" },
   { id: "visitor-access", label: "Visitor Access" },
   { id: "api-keys", label: "API Keys" },
 ];
@@ -106,6 +108,7 @@ export function AdminPanel({ session, onClose, onSignOut, onSessionExpired, onDa
           )}
           {tab === "caldav" && <CalDAVSection ctx={ctx} />}
           {tab === "calendars" && <CalendarsSection ctx={ctx} />}
+          {tab === "timezone" && <TimezoneSection ctx={ctx} />}
           {tab === "visitor-access" && <VisitorAccessSection ctx={ctx} />}
           {tab === "api-keys" && <ApiKeysSection ctx={ctx} />}
         </section>

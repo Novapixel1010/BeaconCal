@@ -12,6 +12,7 @@ import type {
   ViewAccessStatus,
   ViewAccessUpdate,
   AdminViewAccess,
+  TimezoneSetting,
 } from "../types";
 
 /** An error response from the BeaconCal API. */
@@ -81,7 +82,8 @@ export const viewAccessApi = {
 // ---- Public frontend API ----
 
 export const publicApi = {
-  calendars: () => request<{ calendars: CalendarSummary[] }>("GET", "/api/calendars").then((r) => r.calendars),
+  /** Published calendars and the calendar time zone (IANA name) to show times in. */
+  calendars: () => request<{ calendars: CalendarSummary[]; timezone?: string }>("GET", "/api/calendars"),
   events: (start: Date, end: Date) =>
     request<EventsResponse>(
       "GET",
@@ -113,6 +115,8 @@ export const adminApi = {
     request<ApiKey>("PATCH", `/api/admin/api-keys/${id}`, patch),
   revokeApiKey: (id: number) => request<ApiKey>("DELETE", `/api/admin/api-keys/${id}`),
 
+  getTimezone: () => request<TimezoneSetting>("GET", "/api/admin/timezone"),
+  saveTimezone: (timezone: string) => request<TimezoneSetting>("PUT", "/api/admin/timezone", { timezone }),
   getViewAccess: () => request<AdminViewAccess>("GET", "/api/admin/view-access"),
   saveViewAccess: (update: ViewAccessUpdate) => request<AdminViewAccess>("PUT", "/api/admin/view-access", update),
 };
