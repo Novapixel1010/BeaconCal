@@ -1,6 +1,6 @@
 // Package api implements BeaconCal's HTTP JSON API: the admin API
 // (/api/admin/*), the public frontend API (/api/calendars, /api/events) and
-// the read-only external API (/api/v1/*).
+// the external API (/api/v1/*), read-only unless a key has write access.
 package api
 
 import (
@@ -54,15 +54,21 @@ func (s *Service) Register(mux *http.ServeMux) {
 	admin.HandleFunc("GET /api/admin/api-keys/{id}", s.handleGetAPIKey)
 	admin.HandleFunc("PATCH /api/admin/api-keys/{id}", s.handlePatchAPIKey)
 	admin.HandleFunc("DELETE /api/admin/api-keys/{id}", s.handleRevokeAPIKey)
+	admin.HandleFunc("GET /api/admin/view-access", s.handleGetViewAccess)
+	admin.HandleFunc("PUT /api/admin/view-access", s.handlePutViewAccess)
 	admin.HandleFunc("/api/admin/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "unknown admin endpoint")
 	})
 	mux.HandleFunc("POST /api/admin/login", s.handleLogin)
 	mux.Handle("/api/admin/", noStore(s.requireAdmin(admin)))
 
-	// Public frontend API: only enabled, frontend-visible calendars.
-	mux.HandleFunc("GET /api/calendars", s.handlePublicCalendars)
-	mux.HandleFunc("GET /api/events", s.handlePublicEvents)
+	// Public frontend API: only enabled, frontend-visible calendars, behind
+	// the optional visitor password. /api/v1 is not affected by it.
+	mux.HandleFunc("GET /api/calendars", s.requireViewer(s.handlePublicCalendars))
+	mux.HandleFunc("GET /api/events", s.requireViewer(s.handlePublicEvents))
+	mux.HandleFunc("GET /api/view-access/status", s.handleViewAccessStatus)
+	mux.HandleFunc("POST /api/view-access/login", s.handleViewAccessLogin)
+	mux.HandleFunc("POST /api/view-access/logout", s.handleViewAccessLogout)
 	mux.HandleFunc("GET /api/healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.Store.Ping(r.Context()); err != nil {
 			writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable")
@@ -71,7 +77,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	// External read-only API.
+	// External API (API keys; writes need a write key).
 	mux.Handle("/api/v1/", noStore(s.v1Handler()))
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

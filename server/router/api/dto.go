@@ -106,7 +106,8 @@ type apiKeyDTO struct {
 	ID          int64            `json:"id"`
 	Name        string           `json:"name"`
 	KeyPrefix   string           `json:"key_prefix"`
-	Status      string           `json:"status"` // active, revoked
+	Status      string           `json:"status"`      // active, revoked
+	AccessMode  string           `json:"access_mode"` // read, write
 	CreatedAt   time.Time        `json:"created_at"`
 	LastUsedAt  *time.Time       `json:"last_used_at"`
 	RevokedAt   *time.Time       `json:"revoked_at"`
@@ -116,7 +117,7 @@ type apiKeyDTO struct {
 
 func toAPIKey(k *store.APIKey, cals map[int64]*store.Calendar) apiKeyDTO {
 	d := apiKeyDTO{
-		ID: k.ID, Name: k.Name, KeyPrefix: k.KeyPrefix, Status: "active", CreatedAt: k.CreatedAt,
+		ID: k.ID, Name: k.Name, KeyPrefix: k.KeyPrefix, Status: "active", AccessMode: k.AccessMode, CreatedAt: k.CreatedAt,
 		LastUsedAt: k.LastUsedAt, RevokedAt: k.RevokedAt, CalendarIDs: k.CalendarIDs, Calendars: []apiKeyCalendar{},
 	}
 	if k.RevokedAt != nil {

@@ -104,11 +104,15 @@ export interface ApiKeyCalendar {
   is_visible_on_frontend: boolean;
 }
 
+/** "read": list calendars and read events. "write": also create, update and delete events. */
+export type ApiKeyAccessMode = "read" | "write";
+
 export interface ApiKey {
   id: number;
   name: string;
   key_prefix: string;
   status: "active" | "revoked";
+  access_mode: ApiKeyAccessMode;
   created_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
@@ -120,4 +124,28 @@ export interface CreateApiKeyResponse {
   api_key: ApiKey;
   /** Plaintext key, returned only once. */
   key: string;
+}
+
+/** Public view gate status from GET /api/view-access/status. */
+export interface ViewAccessStatus {
+  password_required: boolean;
+  /** Whether this browser may view the calendar right now. */
+  authenticated: boolean;
+  /** How access is granted: open, visitor session, admin preview, or "" when locked. */
+  via: "open" | "visitor" | "admin" | "";
+}
+
+/** Visitor password settings as seen by admins (never includes the password or hash). */
+export interface AdminViewAccess {
+  enabled: boolean;
+  password_set: boolean;
+  password_length: number;
+  updated_at: string;
+}
+
+export interface ViewAccessUpdate {
+  enabled: boolean;
+  /** Omit to keep the current password. */
+  password?: string;
+  clear_password?: boolean;
 }

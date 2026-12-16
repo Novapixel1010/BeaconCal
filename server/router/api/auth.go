@@ -88,9 +88,11 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name:     SessionCookieName,
-		Value:    token,
-		Path:     "/api/admin",
+		Name:  SessionCookieName,
+		Value: token,
+		// Scoped to /api (not /api/admin) so a signed-in admin can also
+		// preview a visitor-protected calendar.
+		Path:     "/api",
 		Expires:  expires,
 		MaxAge:   int(time.Until(expires).Seconds()),
 		HttpOnly: true,
@@ -107,8 +109,10 @@ func (s *Service) handleLogout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	http.SetCookie(w, &http.Cookie{Name: SessionCookieName, Value: "", Path: "/api/admin", MaxAge: -1,
-		HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteStrictMode})
+	for _, path := range []string{"/api", "/api/admin"} { // also clear cookies from older versions
+		http.SetCookie(w, &http.Cookie{Name: SessionCookieName, Value: "", Path: path, MaxAge: -1,
+			HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteStrictMode})
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -121,14 +125,9 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 // rejects cross-origin state-changing requests with 403.
 func (s *Service) requireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := r.Cookie(SessionCookieName)
-		if err != nil || c.Value == "" || len(c.Value) > 256 {
-			writeError(w, http.StatusUnauthorized, "unauthenticated", "admin sign-in required")
-			return
-		}
-		sess, err := s.Store.GetAdminSession(r.Context(), s.Keyring.HashToken(c.Value))
+		sess, err := s.adminSession(r)
 		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusUnauthorized, "unauthenticated", "admin session expired or invalid; sign in again")
+			writeError(w, http.StatusUnauthorized, "unauthenticated", "admin sign-in required")
 			return
 		}
 		if err != nil {
@@ -141,6 +140,15 @@ func (s *Service) requireAdmin(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), adminSessionKey, sess)))
 	})
+}
+
+// adminSession returns the request's valid admin session, or ErrNotFound.
+func (s *Service) adminSession(r *http.Request) (*store.AdminSession, error) {
+	c, err := r.Cookie(SessionCookieName)
+	if err != nil || c.Value == "" || len(c.Value) > 256 {
+		return nil, store.ErrNotFound
+	}
+	return s.Store.GetAdminSession(r.Context(), s.Keyring.HashToken(c.Value))
 }
 
 // sameOrigin is a CSRF defence in depth on top of SameSite=Strict cookies:

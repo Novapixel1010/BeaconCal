@@ -3,7 +3,8 @@
 A view-only calendar with an API. BeaconCal syncs calendars from a CalDAV
 server, publishes the ones you choose on a read-only web calendar, and serves
 any calendar, including ones hidden from the web view, to integrations through
-scoped, read-only API keys.
+scoped API keys. Keys are read-only by default. An admin can grant a key write
+access, which lets it create, update and delete events, written back to CalDAV.
 
 - **Go** backend (standard library HTTP router, SQLite via `modernc.org/sqlite`, no cgo)
 - **React 19 + TypeScript + Vite 8** frontend, embedded in the Go binary
@@ -27,7 +28,8 @@ Open <http://localhost:8081>, click **Settings** (bottom-right), sign in, then:
 1. **CalDAV Settings**: enter the server URL, username and password, save, and click **Test connection & sync**.
 2. **Frontend Calendars**: switch on **Show on Frontend** for the calendars that should be public.
    New calendars start hidden, so nothing becomes public until you opt in.
-3. **API Keys**: create a key, choose which calendars it may read, and copy the key. It is shown only once.
+3. **Visitor Access** (optional): require an 8–12 character password to view the calendar, e.g. for a chess club or family schedule.
+4. **API Keys**: create a key, choose which calendars it may read, and copy the key. It is shown only once.
 
 ## Configuration
 
@@ -54,27 +56,105 @@ cookie gets the `Secure` flag when the request arrives over HTTPS or with
 
 All responses are JSON. Errors look like `{"error": {"code": "...", "message": "..."}}`.
 
-### External read-only API (`/api/v1`)
+### External API (`/api/v1`)
 
 Authenticate with `Authorization: Bearer <key>` or `X-API-Key: <key>`.
 
 ```bash
-curl -H "Authorization: Bearer bcal_ro_..." "https://cal.example.com/api/v1/calendars"
+curl -H "Authorization: Bearer bcal_..." "https://cal.example.com/api/v1/calendars"
 ```
 
 ```bash
-curl -H "Authorization: Bearer bcal_ro_..." "https://cal.example.com/api/v1/events?start=2026-01-01&end=2026-02-01&calendar_id=3"
+curl -H "Authorization: Bearer bcal_..." "https://cal.example.com/api/v1/events?start=2026-01-01&end=2026-02-01&calendar_id=3"
 ```
+
+**Access model.** Each key has an `access_mode` that covers every calendar
+granted to it:
+
+- `read` (the default, and the mode of every key created before write access
+  existed): it can list calendars and read events.
+- `write`: it can also create, update and delete events on its granted
+  calendars.
+
+There are no per-calendar permissions. A key that needs write access to one
+calendar and read access to another should be split into two keys. Admins can
+switch a key's mode at any time without changing its secret.
 
 | Endpoint | Description |
 | --- | --- |
 | `GET /api/v1/calendars` | Calendars granted to this key. Frontend visibility does not matter. Disabled calendars, and calendars removed from the CalDAV server, are left out. |
 | `GET /api/v1/events` | Events from the key's calendars. Query: `start`, `end` (RFC 3339 or `YYYY-MM-DD`, at most 366 days apart; defaults to today plus 31 days), `calendar_id` (repeatable or comma-separated), `limit` (1–5000, default 2000; `truncated: true` when more matched). |
+| `GET /api/v1/events/{id}` | One event: `{"event": {...}}`. |
+| `POST /api/v1/events` | **Write keys only.** Create an event. Returns `201` with `{"event": {...}}` and a `Location` header. |
+| `PUT /api/v1/events/{id}` | **Write keys only.** Replace an event. `calendar_id`, `title`, `start` and `end` are required, and fields you leave out are cleared. Changing `calendar_id` moves the event. |
+| `PATCH /api/v1/events/{id}` | **Write keys only.** Change only the fields you send. Moving `start` alone keeps the duration. |
+| `DELETE /api/v1/events/{id}` | **Write keys only.** Delete an event. Returns `204`. |
 
+Write request body:
+
+```json
+{
+  "calendar_id": 3,
+  "title": "Team sync",
+  "description": "optional",
+  "location": "optional",
+  "all_day": false,
+  "start": "2026-05-01T10:00:00+02:00",
+  "end": "2026-05-01T11:00:00+02:00",
+  "timezone": "Europe/Berlin"
+}
+```
+
+- **Timed events:** `start` and `end` are RFC 3339 timestamps, and `end` must
+  not be before `start`. `timezone` is an optional IANA zone. With it, the
+  event is stored with a `TZID` and a matching `VTIMEZONE`. Without it, the
+  event is stored in UTC.
+- **All-day events** (`"all_day": true`): `start` and `end` are `YYYY-MM-DD`
+  dates, and `end` is exclusive. If you leave out `end`, it defaults to the day
+  after `start`. `timezone` must be omitted. On `PATCH`, switching `all_day`
+  requires `start` (and `end`, when switching to a timed event).
+- `title` is required (at most 500 characters).
+- Events must overlap BeaconCal's sync window (`BEACONCAL_SYNC_PAST_DAYS` /
+  `BEACONCAL_SYNC_FUTURE_DAYS`).
+- Only single, non-recurring events can be written. Recurring series and their
+  occurrences return `409 recurring_event`; edit those in a calendar app.
+
+Errors:
+
+- `400`: invalid body or fields. The message names the problem.
 - `401`: the key is missing, malformed, unknown or revoked.
-- `403`: `calendar_id` names a calendar this key cannot read.
-- `405`: any `POST`, `PUT`, `PATCH` or `DELETE`. The API is strictly read-only.
+- `403 read_only_key`: a write with a read-only key.
+- `403 forbidden`: the request names a calendar, or an event in a calendar,
+  that this key was not granted. This includes moving an event into such a
+  calendar, and calendars that are disabled or missing on the server.
+- `404`: the event does not exist (checked before the calendar grant).
+- `405`: writes to anything other than the endpoints above, such as
+  `POST /api/v1/calendars`.
+- `409`: a recurring event, or a conflicting change on the CalDAV server.
+- `502` / `504`: the CalDAV server refused the change (for example, a read-only
+  share) or did not answer. The error message gives the details, and nothing
+  changes in BeaconCal.
 - CORS is open (`*`). Keys travel in headers, never cookies.
+
+#### How writes reach CalDAV
+
+The CalDAV server stays the source of truth:
+
+1. BeaconCal takes a per-calendar lock, which background syncs share, so a
+   sync can never overwrite a write that is in progress.
+2. For updates and deletes, it downloads the event's current object with its
+   ETag. A change made in another app since the last sync is therefore never
+   overwritten blindly. Properties BeaconCal does not manage (alarms,
+   attendees, categories…) are kept, and `SEQUENCE` is increased.
+3. It writes with `If-Match: <etag>`, or with `If-None-Match: *` when creating.
+   A `412` from the server becomes `409 conflict`.
+4. Only once the server has accepted the change does BeaconCal update its
+   local copy, from the exact object it wrote. If the server refuses, nothing
+   changes locally. Moving an event between calendars creates the new object,
+   then deletes the old one, and rolls back the create if the delete fails.
+
+Event `id`s stay the same across syncs and when an event moves between
+calendars.
 
 Event fields: `id`, `calendar_id`, `uid`, `title`, `description`, `location`,
 `start`, `end` (RFC 3339 UTC, end exclusive), `all_day`, `start_date` and
@@ -89,10 +169,28 @@ cancellations.
 calendars that are **enabled and shown on the frontend**. Asking for any other
 `calendar_id` returns `404`.
 
+### Visitor password
+
+When an admin turns on **Require Visitor Password**, `/api/calendars` and
+`/api/events` return `401` (`code: visitor_password_required`) unless the
+request has a visitor session or a signed-in admin session. The web app then
+shows a **Visitor Access** prompt. It is off by default.
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /api/view-access/status` | `{"password_required", "authenticated", "via"}`, where `via` is `open`, `visitor`, `admin` or `""` (locked). |
+| `POST /api/view-access/login` | `{"password"}`. Sets an HttpOnly visitor cookie. A wrong password gets `401 Incorrect visitor password.`, and after five wrong tries from the same IP within 15 minutes, `429`. |
+| `POST /api/view-access/logout` | Clears the visitor cookie ("Lock calendar"). |
+
+- The password must be 8–12 characters, counted as Unicode characters. It is stored only as a bcrypt hash.
+- Visitor sessions are signed tokens tied to a password version. The version goes up whenever the password is changed or removed, or protection is turned off, which ends every existing visitor session.
+- The visitor password is independent of admin sign-in and has no effect on `/api/v1`: API keys keep working, and a visitor session grants no API access.
+
 ### Admin API (`/api/admin`)
 
 `POST /api/admin/login` (`{"username","password"}`) sets an HttpOnly,
-`SameSite=Strict` session cookie. Every other `/api/admin/*` request without a
+`SameSite=Strict` session cookie scoped to `/api`. That scope also lets a
+signed-in admin preview a password-protected calendar. Every other `/api/admin/*` request without a
 valid session gets `401`.
 
 | Endpoint | Description |
@@ -101,8 +199,9 @@ valid session gets `401`.
 | `GET` / `PUT /api/admin/caldav` | Read or save the CalDAV settings. The password is never returned (`has_password` only). Omit `password` to keep the saved one. |
 | `POST /api/admin/caldav/test-sync` | Discover calendars and sync now. Returns a result with an actionable message (auth failure, timeout, DNS, TLS, no calendars…). |
 | `GET /api/admin/calendars`, `PATCH /api/admin/calendars` (bulk) and `PATCH /api/admin/calendars/{id}` | List calendars, or set `is_visible_on_frontend` and `enabled`. |
-| `GET` / `POST /api/admin/api-keys` | List keys with their granted calendars, or create a key (`{"name","calendar_ids"}`). The plaintext `key` appears **only** in the creation response. |
-| `GET` / `PATCH` / `DELETE /api/admin/api-keys/{id}` | Inspect a key's calendars, change its name or `calendar_ids` (the key stays the same), or revoke it. |
+| `GET` / `POST /api/admin/api-keys` | List keys with their granted calendars and `access_mode`, or create a key (`{"name", "calendar_ids", "access_mode"?}`, where `access_mode` is `"read"` (the default) or `"write"`). The plaintext `key` appears **only** in the creation response. |
+| `GET` / `PUT /api/admin/view-access` | Read the visitor password settings (`enabled`, `password_set`, `password_length`; never the password or hash), or update them with `{"enabled", "password"?, "clear_password"?}`. Leave `password` out to keep the current one. You can't turn protection on until a password has been set. |
+| `GET` / `PATCH` / `DELETE /api/admin/api-keys/{id}` | Inspect a key, change its `name`, `calendar_ids` or `access_mode` (the secret stays the same), or revoke it. |
 
 ## Security notes
 
@@ -112,11 +211,16 @@ valid session gets `401`.
   which accounts exist.
 - Admin sessions are random 256-bit tokens. Only their HMAC is stored.
   State-changing admin requests must come from the same origin.
-- API keys (`bcal_ro_` plus 256 random bits) are stored only as an
-  HMAC-SHA256 hash plus a short display prefix.
+- API keys (`bcal_` plus 256 random bits) are stored only as an
+  HMAC-SHA256 hash plus a short display prefix. Keys created by earlier
+  versions start with `bcal_ro_` and keep working. The prefix says nothing
+  about permissions: a key's `access_mode` is stored on the server.
 - The CalDAV password is encrypted with AES-256-GCM, using a key derived (HKDF)
   from `BEACONCAL_ENCRYPTION_KEY`.
-- BeaconCal never writes to the CalDAV server.
+- BeaconCal writes to the CalDAV server only for `/api/v1` requests made with
+  a write key. Visitors, visitor-password sessions and admin sessions cannot
+  write events. Use a CalDAV account with read-only access if you never want
+  writes.
 
 ## Calendar lifecycle
 
@@ -167,8 +271,8 @@ bin/beaconcal/          entrypoint (also `beaconcal healthcheck` for Docker)
 internal/profile/       env configuration
 internal/secret/        AES-GCM, bcrypt, API key / token generation and hashing
 store/                  SQLite store + embedded migrations (store/migration/sqlite)
-plugin/caldav/          read-only CalDAV client, recurrence expansion, test server
-server/syncer/          periodic + on-demand sync
+plugin/caldav/          CalDAV client (sync + ETag-guarded writes), recurrence expansion, test server
+server/syncer/          periodic + on-demand sync, event write-back (per-calendar locks)
 server/router/api/      admin, public and /api/v1 handlers
 server/router/frontend/ embedded SPA
 web/                    React + TypeScript + Vite frontend
@@ -179,3 +283,9 @@ web/                    React + TypeScript + Vite frontend
 - One CalDAV account per instance. The schema allows more.
 - Events are synced within a rolling window (see `BEACONCAL_SYNC_*_DAYS`).
 - One admin role. More admins can only be added directly in the database for now.
+- API writes cover single events only. Recurring series and occurrences are
+  read-only through the API, and so are fields other than title, description,
+  location, start, end and time zone (attendees, alarms and the like are kept
+  as they are).
+- The admin web UI does not edit events; writes happen through `/api/v1` with a
+  write key.

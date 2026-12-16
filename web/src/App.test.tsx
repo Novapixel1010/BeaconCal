@@ -21,6 +21,7 @@ const cal = (id: number, name: string, visible: boolean): AdminCalendar => ({
 
 function baseRoutes(signedIn: { value: boolean }) {
   return {
+    "GET /api/view-access/status": () => ({ body: { password_required: false, authenticated: true, via: "open" } }),
     "GET /api/calendars": () => ({ body: { calendars: [{ id: 1, name: "Work", color: "#ff0000" }] } }),
     "GET /api/events": () => ({ body: { start: "", end: "", events: [], truncated: false } }),
     "GET /api/admin/session": () => (signedIn.value ? { body: session } : unauthorized),
@@ -119,5 +120,76 @@ describe("Settings and admin sign-in", () => {
     await user.click(toggle);
     await waitFor(() => expect(toggle).toBeChecked());
     expect(calls).toContainEqual({ method: "PATCH", path: "/api/admin/calendars/2", body: { is_visible_on_frontend: true } });
+  });
+});
+
+describe("Visitor password gate", () => {
+  const locked = { status: 401, body: { error: { code: "visitor_password_required", message: "locked" } } };
+
+  function gatedRoutes(state: { unlocked: boolean }) {
+    return {
+      ...baseRoutes({ value: false }),
+      "GET /api/view-access/status": () => ({
+        body: { password_required: true, authenticated: state.unlocked, via: state.unlocked ? "visitor" : "" },
+      }),
+      "POST /api/view-access/login": (body: unknown) => {
+        if ((body as { password: string }).password === "chessclub1") {
+          state.unlocked = true;
+          return { body: { password_required: true, authenticated: true, via: "visitor" } };
+        }
+        return { status: 401, body: { error: { code: "invalid_credentials", message: "Incorrect visitor password." } } };
+      },
+      "POST /api/view-access/logout": () => {
+        state.unlocked = false;
+        return { status: 204 };
+      },
+      "GET /api/calendars": () => (state.unlocked ? { body: { calendars: [{ id: 1, name: "Work", color: "#ff0000" }] } } : locked),
+      "GET /api/events": () => (state.unlocked ? { body: { start: "", end: "", events: [], truncated: false } } : locked),
+    };
+  }
+
+  it("asks for the visitor password before showing the calendar", async () => {
+    const state = { unlocked: false };
+    const { calls } = mockApi(gatedRoutes(state));
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Visitor Access" })).toBeInTheDocument();
+    expect(screen.queryByRole("grid")).not.toBeInTheDocument();
+    expect(calls.some((c) => c.path === "/api/events")).toBe(false);
+    // Admins can still reach the Settings button.
+    expect(screen.getByRole("button", { name: /settings/i })).toBeInTheDocument();
+
+    const input = screen.getByLabelText("Visitor password");
+    await user.type(input, "wrongpass");
+    await user.click(screen.getByRole("button", { name: "Unlock Calendar" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Incorrect visitor password.");
+
+    await user.click(screen.getByRole("button", { name: "Show password" }));
+    expect(input).toHaveAttribute("type", "text");
+
+    await user.clear(input);
+    await user.type(input, "chessclub1");
+    await user.click(screen.getByRole("button", { name: "Unlock Calendar" }));
+    expect(await screen.findByRole("grid")).toBeInTheDocument();
+    expect(await screen.findByText("Work")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Lock calendar" }));
+    expect(await screen.findByRole("heading", { name: "Visitor Access" })).toBeInTheDocument();
+  });
+
+  it("returns to the gate when the visitor session is no longer accepted", async () => {
+    const state = { unlocked: true };
+    const routes = gatedRoutes(state);
+    mockApi({
+      ...routes,
+      // Password was changed: status still says unlocked once, but data is locked.
+      "GET /api/calendars": () => {
+        state.unlocked = false;
+        return locked;
+      },
+    });
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Visitor Access" })).toBeInTheDocument();
   });
 });

@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -160,33 +162,54 @@ func (s *Service) handlePublicEvents(w http.ResponseWriter, r *http.Request) {
 	s.writeEvents(w, r, ids, p)
 }
 
-// ---- External read-only API (/api/v1) ----
+// ---- External API (/api/v1) ----
 
 const apiKeyCtx ctxKey = 100
+
+// v1Allow returns the methods supported on path.
+func v1Allow(path string) string {
+	switch {
+	case path == "/api/v1/events":
+		return "GET, HEAD, POST, OPTIONS"
+	case strings.HasPrefix(path, "/api/v1/events/") && !strings.Contains(path[len("/api/v1/events/"):], "/"):
+		return "GET, HEAD, PUT, PATCH, DELETE, OPTIONS"
+	default:
+		return "GET, HEAD, OPTIONS"
+	}
+}
 
 func (s *Service) v1Handler() http.Handler {
 	routes := http.NewServeMux()
 	routes.HandleFunc("GET /api/v1/calendars", s.handleV1Calendars)
 	routes.HandleFunc("GET /api/v1/events", s.handleV1Events)
+	routes.HandleFunc("GET /api/v1/events/{id}", s.handleV1GetEvent)
+	routes.HandleFunc("POST /api/v1/events", s.handleV1CreateEvent)
+	routes.HandleFunc("PUT /api/v1/events/{id}", s.handleV1UpdateEvent)
+	routes.HandleFunc("PATCH /api/v1/events/{id}", s.handleV1UpdateEvent)
+	routes.HandleFunc("DELETE /api/v1/events/{id}", s.handleV1DeleteEvent)
 	routes.HandleFunc("/api/v1/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "unknown API endpoint")
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Keys travel in headers, never cookies, so any origin may call the API.
 		w.Header().Set("Access-Control-Allow-Origin", "*")
+		allow := v1Allow(r.URL.Path)
 		switch r.Method {
 		case http.MethodGet, http.MethodHead:
 		case http.MethodOptions:
-			w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, X-API-Key")
+			w.Header().Set("Access-Control-Allow-Methods", allow)
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, X-API-Key, Content-Type")
 			w.Header().Set("Access-Control-Max-Age", "86400")
-			w.Header().Set("Allow", "GET, HEAD, OPTIONS")
+			w.Header().Set("Allow", allow)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		default:
-			w.Header().Set("Allow", "GET, HEAD, OPTIONS")
-			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "the BeaconCal API is read-only; only GET is supported")
-			return
+			if !slices.Contains(strings.Split(allow, ", "), r.Method) {
+				w.Header().Set("Allow", allow)
+				writeError(w, http.StatusMethodNotAllowed, "method_not_allowed",
+					fmt.Sprintf("%s is not supported on this endpoint; allowed: %s", r.Method, allow))
+				return
+			}
 		}
 		key, err := s.authenticateAPIKey(r)
 		if err != nil {

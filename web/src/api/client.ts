@@ -2,12 +2,16 @@ import type {
   AdminCalendar,
   AdminSession,
   ApiKey,
+  ApiKeyAccessMode,
   CalDAVConfig,
   CalDAVConfigUpdate,
   CalendarSummary,
   CreateApiKeyResponse,
   EventsResponse,
   TestSyncResponse,
+  ViewAccessStatus,
+  ViewAccessUpdate,
+  AdminViewAccess,
 } from "../types";
 
 /** An error response from the BeaconCal API. */
@@ -61,6 +65,19 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return data as T;
 }
 
+/** Whether err means the calendar is locked behind the visitor password. */
+export function isVisitorLocked(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 401 && err.code === "visitor_password_required";
+}
+
+// ---- Visitor access (frontend calendar password) ----
+
+export const viewAccessApi = {
+  status: () => request<ViewAccessStatus>("GET", "/api/view-access/status"),
+  login: (password: string) => request<ViewAccessStatus>("POST", "/api/view-access/login", { password }),
+  logout: () => request<void>("POST", "/api/view-access/logout"),
+};
+
 // ---- Public frontend API ----
 
 export const publicApi = {
@@ -90,9 +107,12 @@ export const adminApi = {
 
   apiKeys: () => request<{ api_keys: ApiKey[] }>("GET", "/api/admin/api-keys").then((r) => r.api_keys),
   apiKey: (id: number) => request<ApiKey>("GET", `/api/admin/api-keys/${id}`),
-  createApiKey: (name: string, calendarIds: number[]) =>
-    request<CreateApiKeyResponse>("POST", "/api/admin/api-keys", { name, calendar_ids: calendarIds }),
-  updateApiKey: (id: number, patch: { name?: string; calendar_ids?: number[] }) =>
+  createApiKey: (name: string, calendarIds: number[], accessMode: ApiKeyAccessMode = "read") =>
+    request<CreateApiKeyResponse>("POST", "/api/admin/api-keys", { name, calendar_ids: calendarIds, access_mode: accessMode }),
+  updateApiKey: (id: number, patch: { name?: string; calendar_ids?: number[]; access_mode?: ApiKeyAccessMode }) =>
     request<ApiKey>("PATCH", `/api/admin/api-keys/${id}`, patch),
   revokeApiKey: (id: number) => request<ApiKey>("DELETE", `/api/admin/api-keys/${id}`),
+
+  getViewAccess: () => request<AdminViewAccess>("GET", "/api/admin/view-access"),
+  saveViewAccess: (update: ViewAccessUpdate) => request<AdminViewAccess>("PUT", "/api/admin/view-access", update),
 };

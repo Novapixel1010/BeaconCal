@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+	"time"
 )
 
 func testKey(b byte) []byte { return bytes.Repeat([]byte{b}, KeySize) }
@@ -73,13 +74,17 @@ func TestAPIKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(key, "bcal_ro_") || !strings.HasPrefix(key, prefix) || len(prefix) != len("bcal_ro_")+8 {
+	if !strings.HasPrefix(key, "bcal_") || strings.HasPrefix(key, "bcal_ro_") || !strings.HasPrefix(key, prefix) || len(prefix) != len("bcal_")+8 {
 		t.Fatalf("key %q prefix %q", key, prefix)
 	}
 	if !LooksLikeAPIKey(key) {
 		t.Error("generated key should look like an API key")
 	}
-	for _, bad := range []string{"", "bcal_ro_", "bcal_ro_short", "other_" + key[8:], key + "!"} {
+	// Keys issued before write access existed keep working.
+	if legacy := "bcal_ro_" + key[5:]; !LooksLikeAPIKey(legacy) {
+		t.Error("legacy bcal_ro_ keys should still be accepted")
+	}
+	for _, bad := range []string{"", "bcal_", "bcal_ro_", "bcal_ro_short", "other_" + key[5:], key + "!"} {
 		if LooksLikeAPIKey(bad) {
 			t.Errorf("LooksLikeAPIKey(%q) = true", bad)
 		}
@@ -112,5 +117,28 @@ func TestPassword(t *testing.T) {
 	}
 	if CheckPassword(h, "wrong") || CheckPassword("", "anything") {
 		t.Error("wrong password accepted")
+	}
+}
+
+func TestVisitorToken(t *testing.T) {
+	kr, _ := NewKeyring(testKey(5))
+	now := time.Unix(1_800_000_000, 0)
+	tok := kr.SignVisitorToken(3, now.Add(time.Hour))
+	if !kr.VerifyVisitorToken(tok, 3, now) {
+		t.Fatal("valid token rejected")
+	}
+	if kr.VerifyVisitorToken(tok, 4, now) {
+		t.Error("token for an old password version accepted")
+	}
+	if kr.VerifyVisitorToken(tok, 3, now.Add(2*time.Hour)) {
+		t.Error("expired token accepted")
+	}
+	other, _ := NewKeyring(testKey(6))
+	if other.VerifyVisitorToken(tok, 3, now) {
+		t.Error("token from another key accepted")
+	}
+	forged := strings.Replace(tok, "v3.", "v4.", 1)
+	if kr.VerifyVisitorToken(forged, 4, now) || kr.VerifyVisitorToken("", 3, now) || kr.VerifyVisitorToken("garbage", 3, now) {
+		t.Error("forged token accepted")
 	}
 }

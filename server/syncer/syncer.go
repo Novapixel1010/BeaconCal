@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -52,13 +53,49 @@ type Syncer struct {
 	log     *slog.Logger
 	now     func() time.Time
 
-	mu      sync.Mutex
+	mu      sync.Mutex // serialises full sync passes
 	trigger chan struct{}
+
+	// calLocks serialise everything that reads or writes one calendar's
+	// events (sync of that calendar and API writes to it), so a sync never
+	// overwrites the result of a concurrent write with a stale snapshot.
+	calLocksMu sync.Mutex
+	calLocks   map[int64]*sync.Mutex
+}
+
+// lockCalendars locks the given calendars in ascending ID order (to avoid
+// deadlocks) and returns a function that unlocks them.
+func (s *Syncer) lockCalendars(ids ...int64) func() {
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	s.calLocksMu.Lock()
+	locks := make([]*sync.Mutex, len(ids))
+	for i, id := range ids {
+		if s.calLocks[id] == nil {
+			s.calLocks[id] = &sync.Mutex{}
+		}
+		locks[i] = s.calLocks[id]
+	}
+	s.calLocksMu.Unlock()
+	for _, l := range locks {
+		l.Lock()
+	}
+	return func() {
+		for i := len(locks) - 1; i >= 0; i-- {
+			locks[i].Unlock()
+		}
+	}
+}
+
+// Window returns the time range of events BeaconCal syncs and stores.
+func (s *Syncer) Window() (start, end time.Time) {
+	now := s.now()
+	return now.AddDate(0, 0, -s.prof.SyncPastDays), now.AddDate(0, 0, s.prof.SyncFutureDays)
 }
 
 // New creates a Syncer.
 func New(st *store.Store, kr *secret.Keyring, prof *profile.Profile, log *slog.Logger) *Syncer {
-	return &Syncer{store: st, keyring: kr, prof: prof, log: log, now: time.Now, trigger: make(chan struct{}, 1)}
+	return &Syncer{store: st, keyring: kr, prof: prof, log: log, now: time.Now, trigger: make(chan struct{}, 1), calLocks: map[int64]*sync.Mutex{}}
 }
 
 // Trigger requests a background sync as soon as possible without blocking.
@@ -185,9 +222,7 @@ func (s *Syncer) sync(ctx context.Context, cfg *store.CalDAVConfig) *Result {
 	}
 
 	res := &Result{CalendarsFound: len(remote), CalendarErrors: []CalendarError{}}
-	now := s.now()
-	winStart := now.AddDate(0, 0, -s.prof.SyncPastDays)
-	winEnd := now.AddDate(0, 0, s.prof.SyncFutureDays)
+	winStart, winEnd := s.Window()
 	attempted := 0
 	for _, cal := range cals {
 		if !cal.Available() {
@@ -223,10 +258,19 @@ func (s *Syncer) sync(ctx context.Context, cfg *store.CalDAVConfig) *Result {
 }
 
 func (s *Syncer) syncCalendar(ctx context.Context, client *caldav.Client, cal *store.Calendar, start, end time.Time) (int, error) {
+	defer s.lockCalendars(cal.ID)()
 	objs, err := client.FetchEvents(ctx, cal.ExternalID, start, end)
 	if err != nil {
 		return 0, err
 	}
+	events := s.expand(cal, objs, start, end)
+	if err := s.store.ReplaceCalendarEvents(ctx, cal.ID, events); err != nil {
+		return 0, fmt.Errorf("saving events failed: %w", err)
+	}
+	return len(events), nil
+}
+
+func (s *Syncer) expand(cal *store.Calendar, objs []caldav.Object, start, end time.Time) []store.Event {
 	occ, warnings := caldav.Expand(objs, start, end, s.prof.DefaultTimezone)
 	for _, w := range warnings {
 		s.log.Warn("skipped malformed calendar data", "calendar", cal.Name, "detail", w)
@@ -236,10 +280,8 @@ func (s *Syncer) syncCalendar(ctx context.Context, client *caldav.Client, cal *s
 		events[i] = store.Event{
 			ExternalUID: o.UID, Title: o.Title, Description: o.Description, Location: o.Location,
 			StartAt: o.Start, EndAt: o.End, AllDay: o.AllDay, Timezone: o.Timezone, IsRecurringInstance: o.Recurring,
+			ObjectPath: o.ObjectPath, ETag: o.ETag, InstanceKey: o.InstanceKey,
 		}
 	}
-	if err := s.store.ReplaceCalendarEvents(ctx, cal.ID, events); err != nil {
-		return 0, fmt.Errorf("saving events failed: %w", err)
-	}
-	return len(events), nil
+	return events
 }

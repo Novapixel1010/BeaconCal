@@ -343,11 +343,12 @@ func TestVisibilityAndAPIKeyScoping(t *testing.T) {
 			ID          int64
 			KeyPrefix   string  `json:"key_prefix"`
 			CalendarIDs []int64 `json:"calendar_ids"`
+			AccessMode  string  `json:"access_mode"`
 		} `json:"api_key"`
 	}
 	r.json(t, &created)
 	key := created.Key
-	if !strings.HasPrefix(key, "bcal_ro_") || !strings.HasPrefix(key, created.APIKey.KeyPrefix) {
+	if !strings.HasPrefix(key, "bcal_") || !strings.HasPrefix(key, created.APIKey.KeyPrefix) {
 		t.Fatalf("created = %+v", created)
 	}
 	// The plaintext key is never returned again.
@@ -377,15 +378,27 @@ func TestVisibilityAndAPIKeyScoping(t *testing.T) {
 	expect(t, e.do(nil, "GET", "/api/v1/events?calendar_id="+itoa(ids["Work"]), nil, bearer...), 403)
 	expect(t, e.do(nil, "GET", "/api/v1/events?calendar_id="+itoa(ids["Private"])+","+itoa(ids["Work"]), nil, bearer...), 403)
 
-	// Read-only enforcement and authentication errors.
+	// Keys are read-only by default: event writes are refused with 403,
+	// and writes to anything that is not an event are 405.
+	if k := created.APIKey; k.AccessMode != "read" {
+		t.Fatalf("default access_mode = %q, want read", k.AccessMode)
+	}
+	expect(t, e.do(nil, "POST", "/api/v1/events", map[string]any{"calendar_id": ids["Private"], "title": "x"}, bearer...), 403)
+	for _, m := range []string{"PUT", "PATCH", "DELETE"} {
+		expect(t, e.do(nil, m, "/api/v1/events/1", map[string]any{"title": "x"}, bearer...), 403)
+	}
 	for _, m := range []string{"POST", "PUT", "PATCH", "DELETE"} {
-		for _, p := range []string{"/api/v1/events", "/api/v1/calendars", "/api/v1/anything"} {
+		for _, p := range []string{"/api/v1/calendars", "/api/v1/anything", "/api/v1/events/1/x"} {
 			r := e.do(nil, m, p, nil, bearer...)
 			if r.status != 405 || r.header.Get("Allow") == "" {
 				t.Errorf("%s %s = %d, want 405 with Allow", m, p, r.status)
 			}
 		}
 	}
+	for _, m := range []string{"PUT", "PATCH", "DELETE"} {
+		expect(t, e.do(nil, m, "/api/v1/events", nil, bearer...), 405)
+	}
+	expect(t, e.do(nil, "POST", "/api/v1/events/1", nil, bearer...), 405)
 	expect(t, e.do(nil, "GET", "/api/v1/calendars", nil), 401)
 	expect(t, e.do(nil, "GET", "/api/v1/calendars", nil, "Authorization", "Basic abc"), 401)
 	expect(t, e.do(nil, "GET", "/api/v1/calendars", nil, "Authorization", "Bearer garbage"), 401)

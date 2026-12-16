@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/emersion/go-ical"
 	"github.com/emersion/go-webdav"
 	"github.com/emersion/go-webdav/caldav"
 )
@@ -36,6 +35,7 @@ type Client struct {
 	password string
 	timeout  time.Duration
 	rec      *statusRecorder
+	hc       webdav.HTTPClient
 	dav      *webdav.Client
 	cal      *caldav.Client
 }
@@ -59,7 +59,7 @@ func New(serverURL, username, password string, timeout time.Duration) (*Client, 
 	if err != nil {
 		return nil, err
 	}
-	return &Client{endpoint: u, username: username, password: password, timeout: timeout, rec: rec, dav: dav, cal: cal}, nil
+	return &Client{endpoint: u, username: username, password: password, timeout: timeout, rec: rec, hc: hc, dav: dav, cal: cal}, nil
 }
 
 // ValidateServerURL checks that s is an absolute http(s) URL.
@@ -145,7 +145,7 @@ func (c *Client) discover(ctx context.Context) ([]caldav.Calendar, error) {
 // FetchEvents downloads the VEVENT objects of one calendar overlapping
 // [start, end). The server is asked to filter by time range, but results are
 // still filtered locally because not every server honours the filter.
-func (c *Client) FetchEvents(ctx context.Context, calendarPath string, start, end time.Time) ([]*ical.Calendar, error) {
+func (c *Client) FetchEvents(ctx context.Context, calendarPath string, start, end time.Time) ([]Object, error) {
 	query := &caldav.CalendarQuery{
 		CompRequest: caldav.CalendarCompRequest{Name: "VCALENDAR", AllProps: true, AllComps: true},
 		CompFilter: caldav.CompFilter{
@@ -157,10 +157,10 @@ func (c *Client) FetchEvents(ctx context.Context, calendarPath string, start, en
 	if err != nil {
 		return nil, c.classify(err, "fetch events")
 	}
-	out := make([]*ical.Calendar, 0, len(objs))
+	out := make([]Object, 0, len(objs))
 	for _, o := range objs {
 		if o.Data != nil {
-			out = append(out, o.Data)
+			out = append(out, Object{Path: o.Path, ETag: o.ETag, Data: o.Data})
 		}
 	}
 	return out, nil

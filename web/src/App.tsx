@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { adminApi, isUnauthorized } from "./api/client";
+import { adminApi, isUnauthorized, viewAccessApi } from "./api/client";
 import { CalendarView } from "./components/CalendarView";
 import { LoginDialog } from "./components/LoginDialog";
 import { SettingsButton } from "./components/SettingsButton";
+import { VisitorGate } from "./components/VisitorGate";
 import { AdminPanel } from "./components/admin/AdminPanel";
-import type { AdminSession } from "./types";
+import type { AdminSession, ViewAccessStatus } from "./types";
 
 type View = "none" | "login" | "admin";
 
@@ -13,6 +14,8 @@ export function App() {
   const [view, setView] = useState<View>("none");
   const [loginNotice, setLoginNotice] = useState<string | undefined>();
   const [refreshKey, setRefreshKey] = useState(0);
+  const [access, setAccess] = useState<ViewAccessStatus | null>(null);
+  const [accessError, setAccessError] = useState<string | null>(null);
 
   // Restore an existing admin session silently (401 simply means signed out).
   useEffect(() => {
@@ -20,6 +23,20 @@ export function App() {
       if (!isUnauthorized(err)) console.warn("session check failed", err);
     });
   }, []);
+
+  const checkAccess = useCallback(() => {
+    viewAccessApi.status().then(
+      (s) => {
+        setAccess(s);
+        setAccessError(null);
+      },
+      () => setAccessError("Could not reach the BeaconCal server."),
+    );
+  }, []);
+
+  // Re-check whenever admin state or settings change (an admin session also
+  // grants access, and the visitor password may have been changed).
+  useEffect(checkAccess, [checkAccess, session, refreshKey]);
 
   const openSettings = async () => {
     if (session) {
@@ -51,11 +68,48 @@ export function App() {
     }
   };
 
+  const lockCalendar = async () => {
+    try {
+      await viewAccessApi.logout();
+    } finally {
+      checkAccess();
+    }
+  };
+
   const onDataChanged = useCallback(() => setRefreshKey((k) => k + 1), []);
+
+  let main;
+  if (access === null) {
+    main = accessError ? (
+      <p className="banner banner-error page-message" role="alert">
+        {accessError}
+      </p>
+    ) : null;
+  } else if (!access.authenticated) {
+    main = <VisitorGate onUnlocked={(s) => setAccess(s)} />;
+  } else {
+    main = (
+      <CalendarView
+        refreshKey={refreshKey}
+        onLocked={checkAccess}
+        toolbarActions={
+          access.via === "visitor" ? (
+            <button type="button" className="secondary" onClick={lockCalendar}>
+              Lock calendar
+            </button>
+          ) : access.via === "admin" ? (
+            <span className="badge badge-protected" title="Visitors must enter the visitor password">
+              Password protected · admin preview
+            </span>
+          ) : null
+        }
+      />
+    );
+  }
 
   return (
     <>
-      <CalendarView refreshKey={refreshKey} />
+      {main}
       <SettingsButton onClick={openSettings} signedIn={session !== null} />
       {view === "login" && (
         <LoginDialog
